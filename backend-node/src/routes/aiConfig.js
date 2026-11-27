@@ -106,20 +106,28 @@ function bulkUpdateKey(db, log, cfg) {
 function testConnection(log) {
   return async (req, res) => {
     const body = req.body || {};
-    if (!body.base_url || !body.api_key) {
+    const providerLower = String(body.provider || '').toLowerCase();
+    const protocolLower = String(body.api_protocol || '').toLowerCase();
+    const isComfyui = protocolLower === 'comfyui' || providerLower === 'comfyui' || providerLower === 'comfy';
+    if (!body.base_url || (!body.api_key && !isComfyui)) {
       return response.badRequest(res, '缺少 base_url 或 api_key');
     }
     try {
-      await aiConfigService.testConnection({
+      const detail = await aiConfigService.testConnection({
         base_url: body.base_url,
         api_key: body.api_key,
         model: body.model,
         provider: body.provider,
+        api_protocol: body.api_protocol,
         endpoint: body.endpoint,
         service_type: body.service_type,
         settings: body.settings,
       });
-      response.success(res, { message: '连接测试成功' });
+      const suffix =
+        detail && detail.comfyui_version
+          ? `（ComfyUI ${detail.comfyui_version}${detail.device ? ' · ' + detail.device : ''}）`
+          : '';
+      response.success(res, { message: '连接测试成功' + suffix, detail: detail || null });
     } catch (err) {
       log.error('AI config test connection failed', { error: err.message });
       response.badRequest(res, '连接测试失败: ' + (err.message || '未知错误'));

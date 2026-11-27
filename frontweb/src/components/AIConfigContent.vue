@@ -203,6 +203,11 @@
           <Sd2AssetManagement :configs="list" @saved="loadList" />
         </div>
       </el-tab-pane>
+      <el-tab-pane label="ComfyUI 工作流" name="comfy_workflows">
+        <div class="tab-content">
+          <ComfyWorkflowManager />
+        </div>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 添加/编辑 -->
@@ -374,8 +379,18 @@
             <el-option label="xAI Grok Imagine（官方 prompt + aspect_ratio，/v1/videos/generations）" value="xai" />
             <el-option label="MiniMax H3（官方 V2：/v2/video_generation，模型 MiniMax-H3）" value="minimax_h3" />
             <el-option label="NanoBanana" value="nano_banana" />
+            <el-option label="ComfyUI 原生（本地 / 局域网工作流）" value="comfyui" />
           </el-select>
         </el-form-item>
+        <el-alert
+          v-if="form.api_protocol === 'comfyui'"
+          type="success"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+          title="ComfyUI 原生协议"
+          description="Base URL 填 ComfyUI 根地址（如 http://127.0.0.1:8188，不带 /v1）；模型名填「ComfyUI 工作流」里注册的工作流名。本地实例 API Key 可留空。工作流与字段绑定在「ComfyUI 工作流」标签页管理。"
+        />
 
         <!-- 接口规范帮助 Dialog -->
         <el-dialog v-model="showProtocolHelp" title="接口规范说明" width="700px" top="5vh">
@@ -1143,7 +1158,7 @@ input_reference = (图片文件，可选)</pre>
           v-if="testServiceType === 'image' || testServiceType === 'storyboard_image' || testServiceType === 'video'"
           type="success"
           title="连接成功"
-          description="API Key 有效，网络已连通。提示：测试仅验证 Key 合法性，不实际生成图片/视频，模型名填错、账号未开通该功能或配额不足时实际生成仍可能报错。"
+          :description="testDetail || 'API Key 有效，网络已连通。提示：测试仅验证 Key 合法性，不实际生成图片/视频，模型名填错、账号未开通该功能或配额不足时实际生成仍可能报错。'"
           show-icon
           :closable="false"
         />
@@ -1199,6 +1214,7 @@ import { generationSettingsAPI } from '@/api/prompts'
 import PromptEditor from '@/components/PromptEditor.vue'
 import SceneModelMap from '@/components/SceneModelMap.vue'
 import Sd2AssetManagement from '@/components/Sd2AssetManagement.vue'
+import ComfyWorkflowManager from '@/components/ComfyWorkflowManager.vue'
 
 const activeTab = ref('configs')
 const importFileRef = ref(null)
@@ -1370,6 +1386,8 @@ const rules = computed(() => ({
         const ak = (form.value.kling_access_key || '').trim()
         const sk = (form.value.kling_secret_key || '').trim()
         if (st === 'video' && proto === 'kling_omni' && ak && sk) return cb()
+        // ComfyUI 本地实例通常不鉴权，允许留空
+        if (proto === 'comfyui' || form.value.provider === 'comfyui') return cb()
         if (v != null && String(v).trim()) return cb()
         cb(new Error('请输入 API Key，或使用官方 AccessKey + SecretKey（可不填 API Key）'))
       },
@@ -1379,6 +1397,7 @@ const rules = computed(() => ({
 }))
 const testVisible = ref(false)
 const testResult = ref(null)
+const testDetail = ref('')
 const testServiceType = ref('')
 const testError = ref('')
 const oneKeyTongyiVisible = ref(false)
@@ -1480,6 +1499,8 @@ const providerProtocolMap = {
   kling: 'kling',
   ffir: 'kling_omni',
   klingai: 'kling_omni',
+  comfyui: 'comfyui',
+  comfy: 'comfyui',
   // video
   vidu: 'vidu',
   xai: 'xai',
@@ -2129,12 +2150,14 @@ async function openTest(row) {
   }
   testVisible.value = true
   testResult.value = null
+  testDetail.value = ''
   testError.value = ''
   testServiceType.value = row.service_type || 'text'
   try {
-    await aiAPI.testConnection({
+    const res = await aiAPI.testConnection({
       base_url: row.base_url,
       api_key: row.api_key,
+      api_protocol: row.api_protocol,
       model: Array.isArray(row.model) ? row.model[0] : row.model,
       provider: row.provider,
       endpoint: row.endpoint,
@@ -2142,6 +2165,9 @@ async function openTest(row) {
       settings: row.settings
     })
     testResult.value = true
+    if (res?.message && res.message !== '连接测试成功') {
+      testDetail.value = res.message
+    }
   } catch (e) {
     testResult.value = false
     testError.value = e?.message || '请求失败'

@@ -21,6 +21,7 @@ const assetRoutes = require('./assets');
 const audioRoutes = require('./audio');
 const promptOverridesRoutes = require('./promptOverrides');
 const sceneModelMapRoutes = require('./sceneModelMap');
+const comfyuiRoutes = require('./comfyui');
 
 function setupRouter(cfg, db, log) {
   const r = express.Router();
@@ -316,6 +317,21 @@ function setupRouter(cfg, db, log) {
   r.get('/scene-model-map/:key', sceneModelMap.get);
   r.put('/scene-model-map/:key', sceneModelMap.update);
   r.delete('/scene-model-map/:key', sceneModelMap.delete);
+
+  // ---------- comfyui（工作流模板 / 实例探针）----------
+  const comfyui = comfyuiRoutes(db, log);
+  r.get('/comfyui/workflows', comfyui.listWorkflows);
+  r.post('/comfyui/workflows', comfyui.createWorkflow);
+  r.get('/comfyui/workflows/:id', comfyui.getWorkflow);
+  r.put('/comfyui/workflows/:id', comfyui.updateWorkflow);
+  r.delete('/comfyui/workflows/:id', comfyui.deleteWorkflow);
+  r.post('/comfyui/workflows/:id/preflight', comfyui.preflight);
+  r.post('/comfyui/workflows/:id/dry-run', comfyui.dryRun);
+  r.post('/comfyui/workflows/:id/test', comfyui.testRun);
+  r.post('/comfyui/workflows/import-instance', comfyui.importInstance);
+  r.get('/comfyui/instances/system-stats', comfyui.systemStats);
+  r.get('/comfyui/instances/queue', comfyui.queue);
+  r.post('/comfyui/instances/interrupt', comfyui.interrupt);
 
   const { createAgentHandlers } = require('./agent');
   const agent = createAgentHandlers(db, log);

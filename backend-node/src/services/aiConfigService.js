@@ -32,6 +32,17 @@ function storedDefaultModel(baseUrl, defaultModel) {
   return id || null;
 }
 
+/** settings 允许前端传 JSON 字符串或对象；better-sqlite3 不能直接绑定对象 */
+function settingsToDb(value) {
+  if (value == null || value === '') return null;
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch (_) {
+    return null;
+  }
+}
+
 /** 每种服务类型只保留一个默认：若有多个 is_default=1，只保留优先级最高（同优先级取 id 最小）的那条 */
 function ensureSingleDefaultPerType(db) {
   const types = ['text', 'image', 'storyboard_image', 'video', 'tts', 'jimeng2_character_auth', 'model_ark_asset'];
@@ -136,7 +147,7 @@ function createConfig(db, log, req) {
     queryEndpoint,
     req.priority ?? 0,
     req.is_default ? 1 : 0,
-    req.settings || null,
+    settingsToDb(req.settings),
     now,
     now
   );
@@ -196,7 +207,7 @@ function updateConfig(db, log, id, req) {
   }
   if (req.settings != null) {
     updates.push('settings = ?');
-    params.push(req.settings);
+    params.push(settingsToDb(req.settings));
   }
   if (typeof req.is_default === 'boolean') {
     updates.push('is_default = ?');
@@ -261,6 +272,21 @@ function rowToConfig(r) {
 async function testConnection(opts) {
   const base = (opts.base_url || '').replace(/\/$/, '');
   if (!base) throw new Error('base_url 必填');
+  const providerLower = (opts.provider || '').toLowerCase();
+  const protocolLower = (opts.api_protocol || '').toLowerCase();
+  // --- ComfyUI 原生：/system_stats 探针，api_key 可为空（本地实例） ---
+  if (
+    protocolLower === 'comfyui' ||
+    providerLower === 'comfyui' ||
+    providerLower === 'comfy'
+  ) {
+    const comfyClient = require('./comfyuiClient');
+    return await comfyClient.systemStats({
+      base_url: base,
+      api_key: opts.api_key || '',
+      settings: opts.settings,
+    });
+  }
   if (!opts.api_key) throw new Error('api_key 必填');
   const models = flattenModelIds(opts.model);
   const model = remapArkModelId(opts.base_url, models[0] || '');

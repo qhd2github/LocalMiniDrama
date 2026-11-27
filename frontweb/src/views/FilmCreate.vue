@@ -1278,7 +1278,7 @@
                             :src="assetImageUrl(getSbFirstImage(sb.id))"
                             class="sb-generated-img"
                             alt=""
-                            @click="openImagePreview(assetImageUrl(getSbFirstImage(sb.id)))"
+                            @click="openImagePreview(assetImageUrl(getSbFirstImage(sb.id)), getSbFirstImage(sb.id))"
                           />
                         </template>
                         <template v-else-if="sb.image_url || sb.composed_image">
@@ -1315,7 +1315,7 @@
                             class="sb-generated-img"
                             alt=""
                             :title="getSbLastImage(sb.id).prompt || ''"
-                            @click="openImagePreview(assetImageUrl(getSbLastImage(sb.id)))"
+                            @click="openImagePreview(assetImageUrl(getSbLastImage(sb.id)), getSbLastImage(sb.id))"
                           />
                         </template>
                         <template v-else>
@@ -1354,7 +1354,7 @@
                       <img :src="item.src" alt="" />
                       <span v-if="item.frameBadge" class="sb-img-thumb-label">{{ item.frameBadge }}</span>
                       <span v-else-if="item.label" class="sb-img-thumb-label">{{ item.label }}</span>
-                      <button class="thumb-preview-btn" title="放大预览" @click.stop="openImagePreview(item.src)">
+                      <button class="thumb-preview-btn" title="放大预览" @click.stop="openImagePreview(item.src, item.img)">
                         <el-icon :size="10"><ZoomIn /></el-icon>
                       </button>
                       <button v-if="item.img?.id" class="extra-thumb-remove" title="删除历史图" @click.stop="onRemoveSbHistoryImage(sb.id, item.img.id)">×</button>
@@ -1370,7 +1370,7 @@
                       class="sb-generated-img"
                       alt=""
                       :title="getSbImage(sb.id).prompt || ''"
-                      @click="openImagePreview(assetImageUrl(getSbImage(sb.id)))"
+                      @click="openImagePreview(assetImageUrl(getSbImage(sb.id)), getSbImage(sb.id))"
                     />
                     <div v-if="getSbImage(sb.id).prompt" class="sb-main-img-prompt">{{ getSbImage(sb.id).prompt }}</div>
                   </template>
@@ -1406,12 +1406,12 @@
                     v-for="item in getStripItems(sb.id)"
                     :key="item.key"
                     class="sb-img-thumb"
-                    :title="[item.label, item.prompt].filter(Boolean).join('\n\n') || '点击设为主图'"
+                      :title="[item.label, item.prompt, item.img?.model ? '工作流：' + item.img.model : ''].filter(Boolean).join('\n\n') || '点击设为主图'"
                     @click="onSelectStripItem(sb, item)"
                   >
                     <img :src="item.src" alt="" />
                     <span v-if="item.label" class="sb-img-thumb-label">{{ item.label }}</span>
-                    <button class="thumb-preview-btn" title="放大预览" @click.stop="openImagePreview(item.src)">
+                    <button class="thumb-preview-btn" title="放大预览" @click.stop="openImagePreview(item.src, item.img)">
                       <el-icon :size="10"><ZoomIn /></el-icon>
                     </button>
                     <button v-if="item.img?.id" class="extra-thumb-remove" title="删除历史图" @click.stop="onRemoveSbHistoryImage(sb.id, item.img.id)">×</button>
@@ -2623,6 +2623,13 @@
         @click="closeImagePreview"
       >
         <img :src="previewImageUrl" alt="" class="image-preview-img" @click.stop="closeImagePreview" />
+        <div v-if="previewImageMeta" class="image-preview-caption" @click.stop>
+          <span v-if="previewImageMeta.model">工作流／模型：<b>{{ previewImageMeta.model }}</b></span>
+          <span v-if="previewImageMeta.engine_key === 'comfyui'">引擎：ComfyUI</span>
+          <span v-if="previewImageMeta.engine_config_id != null">实例：#{{ previewImageMeta.engine_config_id }}</span>
+          <span v-if="previewImageMeta.engine_ref">任务：{{ previewImageMeta.engine_ref }}</span>
+          <span v-if="previewImageMeta.created_at">{{ formatPreviewTime(previewImageMeta.created_at) }}</span>
+        </div>
       </div>
     </Teleport>
   </div>
@@ -3554,6 +3561,7 @@ function onSbImageDrop(e, sb) {
 
 const baseUrl = ref('')
 const previewImageUrl = ref(null)
+const previewImageMeta = ref(null)
 function imageUrl(url) {
   if (!url) return ''
   if (url.startsWith('http')) return url
@@ -3579,11 +3587,19 @@ function hasAssetImage(item) {
 function getSelectedStyle() {
   return getSelectedStylePrompt()
 }
-function openImagePreview(url) {
+function openImagePreview(url, meta) {
   previewImageUrl.value = url
+  previewImageMeta.value = meta && (meta.model || meta.engine_key || meta.engine_config_id) ? meta : null
 }
 function closeImagePreview() {
   previewImageUrl.value = null
+  previewImageMeta.value = null
+}
+function formatPreviewTime(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return String(value)
+  return d.toLocaleString('zh-CN', { hour12: false })
 }
 /** 视频地址：优先 local_path（/static/），否则 video_url */
 function assetVideoUrl(item) {
@@ -3998,6 +4014,7 @@ function getStripItems(storyboardId) {
 
 function stripItemTitle(sbId, item) {
   const lines = [item.label, item.prompt].filter(Boolean)
+  if (item.img?.model) lines.push(`工作流：${item.img.model}`)
   if (storyboardUseFirstLastFrame.value) {
     lines.unshift('点击：设为首帧或尾帧')
   } else {
@@ -9393,6 +9410,29 @@ html.light .section-desc { color: #6b7280; }
   object-fit: contain;
   cursor: pointer;
   pointer-events: auto;
+}
+.image-preview-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 3vh;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  max-width: 90vw;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(24, 24, 27, 0.82);
+  border: 1px solid rgba(63, 63, 70, 0.7);
+  color: #d4d4d8;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  cursor: default;
+  pointer-events: auto;
+}
+.image-preview-caption b {
+  color: #c4b5fd;
+  font-weight: 600;
 }
 .asset-info { padding: 10px; }
 .asset-name { font-weight: 600; margin-bottom: 4px; color: #e4e4e7; }

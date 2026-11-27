@@ -98,6 +98,7 @@ function inferProtocol(provider, model) {
   if (/seedream|doubao/i.test(model || '')) return 'volcengine';
   if (p === 'kling' || p === 'klingai') return 'kling';
   if (/^kling-/i.test(model || '')) return 'kling';
+  if (p === 'comfyui' || p === 'comfy') return 'comfyui';
   if (p === 'agnes' || /agnes-image|apihub\.agnes-ai\.com/i.test(String(model || ''))) return 'agnes';
   return 'openai';
 }
@@ -1446,6 +1447,130 @@ async function callGeminiImageApi(db, config, log, opts) {
   return { error: 'Gemini 未返回图片内容，请检查模型名称或 API Key 权限' };
 }
 
+function parseSizeToWidthHeight(size) {
+  const m = String(size || '').match(/(\d+)\s*[x×*]\s*(\d+)/i);
+  if (!m) return { width: undefined, height: undefined };
+  return { width: Number(m[1]), height: Number(m[2]) };
+}
+
+/**
+ * ComfyUI 原生协议：工作流按名称注册，参数通过 bindings 注入，产物用 /view 取回。
+ * 返回 HTTP URL（而非 base64），由 imageService 走现有 downloadImageToLocal 落盘。
+ * @returns {Promise<{ image_url?: string, engine?: object, error?: string }>}
+ */
+async function callComfyUIImageApi(db, config, log, opts) {
+  const comfy = require('./comfyuiClient');
+  const workflowStore = require('./comfyuiWorkflow');
+  const {
+    prompt, negative_prompt, model, size, image_gen_id,
+    reference_image_urls, files_base_url, storage_local_path, fetchImpl, timeout_ms,
+  } = opts;
+
+  const row = workflowStore.findWorkflowByName(db, model, 'image');
+  if (!row) {
+    return { error: `ComfyUI 工作流「${model}」未注册，请先在「AI 配置 → ComfyUI 工作流」中上传` };
+  }
+  const parsed = workflowStore.parseRow(row);
+  if (!parsed) return { error: `ComfyUI 工作流「${model}」的 JSON 无法解析` };
+
+  const settings = comfy.parseSettings(config);
+  const maxRefs = Math.max(0, Math.min(9, Number(settings.max_reference_images ?? 4)));
+  const rawRefs = Array.isArray(reference_image_urls) ? reference_image_urls.filter(Boolean) : [];
+  const refNames = [];
+  for (const ref of rawRefs.slice(0, maxRefs)) {
+    try {
+      const buffer = await workflowStore.readImageBuffer(ref, {
+        storage_local_path,
+        files_base_url,
+        fetchImpl,
+      });
+      if (!buffer || !buffer.length) {
+        log.warn('[ComfyUI图生] 参考图无法读取，已跳过', { image_gen_id, ref: String(ref).slice(0, 120) });
+        continue;
+      }
+      const ext = (String(ref).match(/\.(png|jpe?g|webp|bmp)$/i) || ['.png'])[0].toLowerCase();
+      const uploaded = await comfy.uploadImage(
+        config,
+        {
+          buffer,
+          filename: `lmd_ig${image_gen_id || 'x'}_ref${refNames.length}${ext}`,
+          mimeType: workflowStore.guessMimeFromName(ext),
+        },
+        { fetchImpl }
+      );
+      refNames.push(uploaded.name);
+    } catch (e) {
+      log.warn('[ComfyUI图生] 参考图上传失败，已跳过', { image_gen_id, error: e.message, kind: e.kind });
+    }
+  }
+
+  const parsedSize = parseSizeToWidthHeight(size);
+  let width = parsedSize.width;
+  let height = parsedSize.height;
+  // 画幅尺寸钳制：项目按画幅传 2560x1440 这类大尺寸，单卡 ComfyUI 难以直接跑。
+  // settings.max_side（如 1280）会把最长边缩到该值，保持宽高比并对齐到 8 的倍数。
+  const maxSide = Number(settings.max_side);
+  if (Number.isFinite(maxSide) && maxSide > 0 && width > 0 && height > 0) {
+    const longest = Math.max(width, height);
+    if (longest > maxSide) {
+      const scale = maxSide / longest;
+      width = Math.max(64, Math.round((width * scale) / 8) * 8);
+      height = Math.max(64, Math.round((height * scale) / 8) * 8);
+      log.info('[ComfyUI图生] 尺寸按 max_side 钳制', {
+        image_gen_id,
+        requested: `${parsedSize.width}x${parsedSize.height}`,
+        injected: `${width}x${height}`,
+        max_side: maxSide,
+      });
+    }
+  }
+  const seed = Math.floor(Math.random() * 2147483647);
+  const built = workflowStore.buildPrompt(parsed, {
+    positive: prompt,
+    negative: negative_prompt,
+    width,
+    height,
+    batch_size: 1,
+    seed,
+    reference_images: refNames,
+  });
+  if (!built.ok) return { error: built.error };
+
+  const timeoutMs = Number(timeout_ms) > 0 ? Number(timeout_ms) : IMAGE_HTTP_TIMEOUT_MS;
+  let submitted;
+  try {
+    submitted = await comfy.submitPrompt(config, built.prompt, { fetchImpl });
+    const entry = await comfy.waitForPrompt(config, submitted.prompt_id, {
+      fetchImpl,
+      timeoutMs,
+      intervalMs: 1000,
+    });
+    const files = comfy.collectOutputFiles(entry, {
+      kind: 'image',
+      outputNodes: parsed.outputNodes,
+    });
+    if (files.length === 0) {
+      return { error: 'ComfyUI 执行完成但未找到图片产物（检查工作流的 SaveImage 节点）' };
+    }
+    const imageUrl = comfy.viewUrl(config, files[0]);
+    log.info('[ComfyUI图生] ✓ 完成', {
+      image_gen_id,
+      model,
+      prompt_id: submitted.prompt_id,
+      refs: refNames.length,
+      legacy_bindings: built.legacy,
+      files: files.length,
+    });
+    return {
+      image_url: imageUrl,
+      engine: { config_id: config.id == null ? null : Number(config.id), key: 'comfyui', prompt_id: submitted.prompt_id },
+    };
+  } catch (e) {
+    log.error('[ComfyUI图生] ✗ 失败', { image_gen_id, model, error: e.message, kind: e.kind });
+    return { error: e.message || 'ComfyUI 图片生成失败' };
+  }
+}
+
 /**
  * 调用提供商图片生成 API（OpenAI /images/generations 风格 或 通义万象 multimodal-generation）
  * @param {object} db - database
@@ -1476,10 +1601,22 @@ async function callImageApi(db, log, opts) {
   if (!config) {
     throw new Error('未配置图片模型，请在「AI 配置」中添加 image 类型且已启用的配置');
   }
-  const model = getModelFromConfig(config, preferredModel);
   const provider = (config.provider || '').toLowerCase();
   // api_protocol 显式指定接口规范，优先级高于 provider 推断；未设置时按 provider 自动判断
-  const protocol = (config.api_protocol || '').toLowerCase() || inferProtocol(provider, model);
+  const requestedModel = pickModelId(preferredModel);
+  let protocol =
+    (config.api_protocol || '').toLowerCase() || inferProtocol(provider, requestedModel || getModelFromConfig(config, preferredModel));
+  let model = getModelFromConfig(config, preferredModel);
+  // ComfyUI：模型名 = 已注册的工作流名，以 comfy_workflows 为准，
+  // 不受 ai_service_configs.model 列表限制（否则没列进列表的模型会被静默替换成第一个）。
+  if (protocol === 'comfyui' && requestedModel) {
+    const wf = require('./comfyuiWorkflow').findWorkflowByName(db, requestedModel);
+    if (wf) model = requestedModel;
+    else log.warn('[图生] 请求的 ComfyUI 工作流未注册，将回退到配置默认模型', { requested: requestedModel, model });
+  }
+  if (requestedModel && model && requestedModel !== model) {
+    log.warn('[图生] 模型被替换（不在该配置的模型列表内）', { requested: requestedModel, resolved: model });
+  }
 
   // ── 参考图标签注入：为所有非 Gemini 模型将标签注入 prompt 文本 ─────────────────────────────
   // Gemini 通过 parts 结构处理（interleaved text+image），不需要文字注入。
@@ -1556,6 +1693,22 @@ async function callImageApi(db, log, opts) {
       files_base_url: opts.files_base_url,
       storage_local_path: opts.storage_local_path,
       system_prompt: opts.system_prompt,
+    });
+  }
+
+  if (protocol === 'comfyui') {
+    return callComfyUIImageApi(db, config, log, {
+      prompt: effectivePrompt,
+      negative_prompt: mergedNegativePrompt,
+      model,
+      size,
+      image_gen_id,
+      reference_image_urls: opts.reference_image_urls,
+      files_base_url: opts.files_base_url,
+      storage_local_path: opts.storage_local_path,
+      fetchImpl: opts.fetchImpl,
+      timeout_ms: opts.comfy_timeout_ms,
+      poll_interval_ms: opts.comfy_poll_interval_ms,
     });
   }
 
@@ -1792,21 +1945,29 @@ function createAndGenerateImage(db, log, opts) {
           projectSubdir
         );
       } catch (_) {}
+      // 落库的 image_url 优先指向本地 /static：与 imageService 路径保持一致，
+      // 这样切换 ComfyUI 地址/云端链接过期后历史图仍可打开。
+      const persistedImageUrl = localPath
+        ? '/static/' + String(localPath).replace(/^\/+/, '')
+        : result.image_url;
+      const engineConfigId = result.engine && result.engine.config_id != null ? Number(result.engine.config_id) : null;
+      const engineKey = result.engine && result.engine.key ? String(result.engine.key) : null;
+      const engineRef = result.engine && result.engine.prompt_id ? String(result.engine.prompt_id) : null;
       // 兼容旧库无 completed_at：先试完整 UPDATE，失败则只更新必有列
       try {
         db.prepare(
-          'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, completed_at = ?, updated_at = ? WHERE id = ?'
-        ).run('completed', result.image_url, localPath, now2, now2, imageGenId);
+          'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, completed_at = ?, updated_at = ?, engine_config_id = COALESCE(?, engine_config_id), engine_key = COALESCE(?, engine_key), engine_ref = COALESCE(?, engine_ref) WHERE id = ?'
+        ).run('completed', persistedImageUrl, localPath, now2, now2, engineConfigId, engineKey, engineRef, imageGenId);
       } catch (e) {
         if ((e.message || '').includes('completed_at')) {
           db.prepare(
             'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, updated_at = ? WHERE id = ?'
-          ).run('completed', result.image_url, localPath, now2, imageGenId);
+          ).run('completed', persistedImageUrl, localPath, now2, imageGenId);
         } else {
           throw e;
         }
       }
-      taskService.updateTaskResult(db, taskId, { image_generation_id: imageGenId, image_url: result.image_url, local_path: localPath, status: 'completed' });
+      taskService.updateTaskResult(db, taskId, { image_generation_id: imageGenId, image_url: persistedImageUrl, local_path: localPath, status: 'completed' });
       if (charIdNum != null) {
         try {
           // 旧图追加到 extra_images，与上传逻辑保持一致
@@ -1820,11 +1981,11 @@ function createAndGenerateImage(db, log, opts) {
           if (oldPath && !extras.includes(oldPath)) extras.push(oldPath);
           const extraJson = extras.length ? JSON.stringify(extras) : null;
           seedance2AssetGuards.markStaleOnCharacterMainImageDrift(db, log, { ...oldChar, id: charIdNum }, {
-            image_url: result.image_url,
+            image_url: persistedImageUrl,
             local_path: localPath,
           });
           db.prepare('UPDATE characters SET image_url = ?, local_path = ?, extra_images = ?, updated_at = ? WHERE id = ?').run(
-            result.image_url,
+            persistedImageUrl,
             localPath,
             extraJson,
             now2,
@@ -1832,12 +1993,12 @@ function createAndGenerateImage(db, log, opts) {
           );
         } catch (e) {
           if ((e.message || '').includes('local_path') || (e.message || '').includes('extra_images')) {
-            db.prepare('UPDATE characters SET image_url = ?, updated_at = ? WHERE id = ?').run(result.image_url, now2, charIdNum);
+            db.prepare('UPDATE characters SET image_url = ?, updated_at = ? WHERE id = ?').run(persistedImageUrl, now2, charIdNum);
           } else {
             throw e;
           }
         }
-        log.info('Character image updated', { character_id: charIdNum, image_url: result.image_url, local_path: localPath });
+        log.info('Character image updated', { character_id: charIdNum, image_url: persistedImageUrl, local_path: localPath });
       }
       if (sceneIdNum != null) {
         try {
@@ -1850,7 +2011,7 @@ function createAndGenerateImage(db, log, opts) {
           if (oldPath && !extras.includes(oldPath)) extras.push(oldPath);
           const extraJson = extras.length ? JSON.stringify(extras) : null;
           db.prepare('UPDATE scenes SET image_url = ?, local_path = ?, extra_images = ?, updated_at = ? WHERE id = ?').run(
-            result.image_url,
+            persistedImageUrl,
             localPath,
             extraJson,
             now2,
@@ -1858,12 +2019,12 @@ function createAndGenerateImage(db, log, opts) {
           );
         } catch (e) {
           if ((e.message || '').includes('local_path') || (e.message || '').includes('extra_images')) {
-            db.prepare('UPDATE scenes SET image_url = ?, updated_at = ? WHERE id = ?').run(result.image_url, now2, sceneIdNum);
+            db.prepare('UPDATE scenes SET image_url = ?, updated_at = ? WHERE id = ?').run(persistedImageUrl, now2, sceneIdNum);
           } else {
             throw e;
           }
         }
-        log.info('Scene image updated', { scene_id: sceneIdNum, image_url: result.image_url, local_path: localPath });
+        log.info('Scene image updated', { scene_id: sceneIdNum, image_url: persistedImageUrl, local_path: localPath });
       }
       log.info('Image generation completed', { image_gen_id: imageGenId, local_path: localPath });
     } catch (err) {
@@ -1980,6 +2141,8 @@ function refListHasCanonical(list, ref) {
 module.exports = {
   getDefaultImageConfig,
   callImageApi,
+  callComfyUIImageApi,
+  inferProtocol,
   createAndGenerateImage,
   resolveAssetUserNegativeForApi,
   getStoryboardReferenceLimits,

@@ -47,17 +47,21 @@ async function processPropImageGeneration(db, log, taskId, propId, opts) {
   if (!styleOverride) {
     style = appendPrompt(style, cfg?.style?.default_prop_style || '');
   }
-  // 优先用项目 aspect_ratio 推导尺寸；兜底 1920x1920（满足 ≥3,686,400 像素要求）
+  // 道具是「单体物件」，优先用道具专用画幅（drama.metadata.prop_ratio → config.style.default_prop_ratio，默认 1:1）；
+  // 否则退回项目画幅，最后兜底 1920x1920（满足 ≥3,686,400 像素要求）。
   let imageSize = null;
+  let dramaMeta = null;
   if (prop.drama_id) {
     try {
       const dramaRow = db.prepare('SELECT metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(prop.drama_id);
       if (dramaRow && dramaRow.metadata) {
-        const meta = typeof dramaRow.metadata === 'string' ? JSON.parse(dramaRow.metadata) : dramaRow.metadata;
-        if (meta && meta.aspect_ratio) imageSize = aspectRatioToSize(meta.aspect_ratio);
+        dramaMeta = typeof dramaRow.metadata === 'string' ? JSON.parse(dramaRow.metadata) : dramaRow.metadata;
       }
     } catch (_) {}
   }
+  const propRatio = (dramaMeta && dramaMeta.prop_ratio) || cfg?.style?.default_prop_ratio || '';
+  if (propRatio) imageSize = aspectRatioToSize(propRatio);
+  if (!imageSize && dramaMeta && dramaMeta.aspect_ratio) imageSize = aspectRatioToSize(dramaMeta.aspect_ratio);
   if (!imageSize) imageSize = cfg?.style?.default_image_size || '1920x1920';
   const fullPrompt = appendPrompt(String(prop.prompt).trim(), style);
   // 与角色/场景一致：使用前端「图片生成模型」选择的 model；未传时用 YAML default_image_provider 兜底

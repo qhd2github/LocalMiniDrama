@@ -1,0 +1,300 @@
+'use strict';
+
+/**
+ * ComfyUI 工作流管理 / 实例探针（C1）
+ * 所有接口都在 /api/v1/comfyui 下，见 docs/plans/2026-11-27-comfyui-integration.md 5.3
+ */
+
+const response = require('../response');
+const aiConfigService = require('../services/aiConfigService');
+const workflowStore = require('../services/comfyuiWorkflow');
+const comfyClient = require('../services/comfyuiClient');
+
+const COMFY_PROVIDERS = new Set(['comfyui', 'comfy']);
+const SERVICE_TYPES_BY_KIND = {
+  image: ['image', 'storyboard_image'],
+  video: ['video'],
+  upscale: ['upscale', 'image'],
+  inpaint: ['image'],
+};
+
+function isComfyConfig(config) {
+  if (!config) return false;
+  const provider = String(config.provider || '').toLowerCase();
+  const protocol = String(config.api_protocol || '').toLowerCase();
+  return COMFY_PROVIDERS.has(provider) || protocol === 'comfyui';
+}
+
+function routes(db, log) {
+  function listComfyConfigs(kind = 'image') {
+    const types = SERVICE_TYPES_BY_KIND[kind] || SERVICE_TYPES_BY_KIND.image;
+    const all = [];
+    for (const type of types) {
+      for (const cfg of aiConfigService.listConfigs(db, type)) {
+        if (cfg.is_active && isComfyConfig(cfg)) all.push(cfg);
+      }
+    }
+    // 去重（同一配置可能出现在多个 service_type 查询里）
+    const seen = new Set();
+    return all.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+  }
+
+  function pickConfig(configId, kind = 'image') {
+    if (configId != null && String(configId).trim() !== '') {
+      const cfg = aiConfigService.getConfig(db, Number(configId));
+      return cfg && isComfyConfig(cfg) ? cfg : null;
+    }
+    const list = listComfyConfigs(kind);
+    return list.find((c) => c.is_default) || list[0] || null;
+  }
+
+  function requireConfig(req, res, kind) {
+    const cfg = pickConfig(req.body?.config_id ?? req.query?.config_id, kind);
+    if (!cfg) {
+      response.badRequest(res, '没有可用的 ComfyUI 配置。请先在「AI 配置」中添加 provider/comfyui、接口规范 comfyui 的图片或视频配置');
+      return null;
+    }
+    return cfg;
+  }
+
+  /** 工作流 JSON 里声明的实例限制（instance_ids）是否允许当前配置 */
+  function instanceAllowed(workflow, config) {
+    const ids = workflow && workflow.instanceIds;
+    if (!Array.isArray(ids) || ids.length === 0) return true;
+    return ids.map(String).includes(String(config.id));
+  }
+
+  function loadWorkflowOr404(req, res) {
+    const id = Number(req.params.id);
+    const item = workflowStore.getWorkflow(db, id);
+    if (!item) {
+      response.notFound(res, '工作流不存在');
+      return null;
+    }
+    return item;
+  }
+
+  return {
+    listWorkflows: (req, res) => {
+      try {
+        const kind = String(req.query?.kind || '').trim();
+        const withJson = String(req.query?.include_workflow || '') === '1';
+        const items = workflowStore.listWorkflows(db, { kind, withJson });
+        response.success(res, {
+          items,
+          kinds: workflowStore.KINDS,
+          binding_fields: workflowStore.BINDING_FIELDS,
+          configs: listComfyConfigs(kind === 'video' ? 'video' : 'image').map((c) => ({
+            id: c.id,
+            name: c.name,
+            service_type: c.service_type,
+            base_url: c.base_url,
+            is_default: c.is_default,
+          })),
+        });
+      } catch (err) {
+        log.error('comfyui listWorkflows', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
+    getWorkflow: (req, res) => {
+      const item = loadWorkflowOr404(req, res);
+      if (!item) return;
+      response.success(res, item);
+    },
+
+    createWorkflow: (req, res) => {
+      try {
+        const result = workflowStore.createWorkflow(db, req.body || {});
+        if (!result.ok) return response.badRequest(res, result.error);
+        log.info('comfyui workflow created', { id: result.id, name: req.body?.name, kind: req.body?.kind });
+        response.created(res, workflowStore.getWorkflow(db, result.id));
+      } catch (err) {
+        log.error('comfyui createWorkflow', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
+    updateWorkflow: (req, res) => {
+      try {
+        const result = workflowStore.updateWorkflow(db, req.params.id, req.body || {});
+        if (!result.ok) return response.badRequest(res, result.error);
+        response.success(res, workflowStore.getWorkflow(db, result.id));
+      } catch (err) {
+        log.error('comfyui updateWorkflow', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
+    deleteWorkflow: (req, res) => {
+      try {
+        const ok = workflowStore.deleteWorkflow(db, req.params.id);
+        if (!ok) return response.notFound(res, '工作流不存在');
+        response.success(res, { id: Number(req.params.id) });
+      } catch (err) {
+        log.error('comfyui deleteWorkflow', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
+    /** 用 /object_info 校验节点与模型 */
+    preflight: async (req, res) => {
+      const item = loadWorkflowOr404(req, res);
+      if (!item) return;
+      const cfg = requireConfig(req, res, item.kind);
+      if (!cfg) return;
+      if (!instanceAllowed(item, cfg)) {
+        return response.badRequest(res, `工作流「${item.name}」未授权在配置「${cfg.name}」上运行（instance_ids 限制）`);
+      }
+      try {
+        const parsed = workflowStore.parseRow(db.prepare('SELECT * FROM comfy_workflows WHERE id = ?').get(item.id));
+        const info = await comfyClient.objectInfo(cfg, { noCache: req.body?.no_cache === true });
+        const result = workflowStore.preflight(parsed, info);
+        response.success(res, {
+          ...result,
+          config: { id: cfg.id, name: cfg.name, base_url: cfg.base_url },
+        });
+      } catch (err) {
+        log.error('comfyui preflight', { error: err.message, kind: err.kind });
+        response.badRequest(res, err.message);
+      }
+    },
+
+    /** 只构建注入后的 prompt JSON，不提交（调试绑定用） */
+    dryRun: (req, res) => {
+      try {
+        const item = loadWorkflowOr404(req, res);
+        if (!item) return;
+        const parsed = workflowStore.parseRow(
+          db.prepare('SELECT * FROM comfy_workflows WHERE id = ?').get(item.id)
+        );
+        const body = req.body || {};
+        const built = workflowStore.buildPrompt(parsed, {
+          positive: body.prompt ?? body.positive,
+          negative: body.negative_prompt ?? body.negative,
+          width: body.width,
+          height: body.height,
+          batch_size: body.batch_size,
+          seed: body.seed,
+          steps: body.steps,
+          cfg: body.cfg,
+          denoise: body.denoise,
+          fps: body.fps,
+          duration: body.duration,
+          first_frame: body.first_frame,
+          last_frame: body.last_frame,
+          image: body.image,
+          mask: body.mask,
+          reference_images: body.reference_images,
+          local_prompts: body.local_prompts,
+          global_prompt: body.global_prompt,
+        });
+        if (!built.ok) return response.badRequest(res, built.error);
+        response.success(res, { prompt: built.prompt, applied: built.applied, legacy: built.legacy });
+      } catch (err) {
+        log.error('comfyui dryRun', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
+    /**
+     * 真实试跑：复用图片生成链路（会写 image_generations 并返回 task_id），
+     * 产物与正式生成一致走本地 /static。
+     */
+    testRun: (req, res) => {
+      try {
+        const item = loadWorkflowOr404(req, res);
+        if (!item) return;
+        if (item.kind !== 'image') {
+          return response.badRequest(res, 'C1 阶段仅支持 image 类型工作流试跑');
+        }
+        const cfg = requireConfig(req, res, 'image');
+        if (!cfg) return;
+        if (!instanceAllowed(item, cfg)) {
+          return response.badRequest(res, `工作流「${item.name}」未授权在配置「${cfg.name}」上运行`);
+        }
+        const body = req.body || {};
+        const prompt = String(body.prompt || body.positive || 'a test image, masterpiece, best quality').trim();
+        const imageService = require('../services/imageService');
+        const created = imageService.create(db, log, {
+          drama_id: 0,
+          prompt,
+          negative_prompt: body.negative_prompt || body.negative || '',
+          model: item.name,
+          provider: 'comfyui',
+          size: body.size || null,
+          aspect_ratio: body.aspect_ratio || null,
+        });
+        response.success(res, {
+          task_id: created.task_id,
+          id: created.id,
+          status: created.status,
+          model: item.name,
+          config_id: cfg.id,
+        });
+      } catch (err) {
+        log.error('comfyui testRun', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
+    /** 从 ComfyUI 用户目录（/userdata?dir=workflows）批量导入已保存的工作流 */
+    importInstance: async (req, res) => {
+      const cfg = requireConfig(req, res, 'image');
+      if (!cfg) return;
+      try {
+        const svc = require('../services/comfyuiImportService');
+        const report = await svc.importFromInstance(db, log, cfg, {
+          overwrite: req.body?.overwrite === true,
+          only: req.body?.only,
+          limit: req.body?.limit,
+        });
+        response.success(res, report);
+      } catch (err) {
+        log.error('comfyui importInstance', { error: err.message, kind: err.kind });
+        response.badRequest(res, err.message || '导入失败');
+      }
+    },
+
+    systemStats: async (req, res) => {
+      const cfg = requireConfig(req, res, String(req.query?.kind || 'image'));
+      if (!cfg) return;
+      try {
+        const stats = await comfyClient.systemStats(cfg);
+        response.success(res, { config: { id: cfg.id, name: cfg.name, base_url: cfg.base_url }, ...stats });
+      } catch (err) {
+        log.warn('comfyui systemStats', { error: err.message, kind: err.kind });
+        response.badRequest(res, err.message);
+      }
+    },
+
+    queue: async (req, res) => {
+      const cfg = requireConfig(req, res, String(req.query?.kind || 'image'));
+      if (!cfg) return;
+      try {
+        const q = await comfyClient.getQueue(cfg);
+        response.success(res, { config: { id: cfg.id, base_url: cfg.base_url }, running: q.running, pending: q.pending });
+      } catch (err) {
+        log.warn('comfyui queue', { error: err.message, kind: err.kind });
+        response.badRequest(res, err.message);
+      }
+    },
+
+    interrupt: async (req, res) => {
+      const cfg = requireConfig(req, res, String(req.body?.kind || 'image'));
+      if (!cfg) return;
+      const promptId = req.body?.prompt_id;
+      if (!promptId) return response.badRequest(res, 'prompt_id 必填');
+      try {
+        const result = await comfyClient.cancelPrompt(cfg, promptId);
+        response.success(res, result);
+      } catch (err) {
+        log.warn('comfyui interrupt', { error: err.message, kind: err.kind });
+        response.badRequest(res, err.message);
+      }
+    },
+  };
+}
+
+module.exports = routes;

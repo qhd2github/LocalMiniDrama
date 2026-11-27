@@ -41,6 +41,9 @@ function rowToItem(r) {
     status: r.status,
     task_id: r.task_id,
     error_msg: r.error_msg,
+    engine_key: r.engine_key ?? undefined,
+    engine_config_id: r.engine_config_id ?? undefined,
+    engine_ref: r.engine_ref ?? undefined,
     frame_type: r.frame_type ?? undefined,
     created_at: r.created_at,
     updated_at: r.updated_at,
@@ -1456,8 +1459,18 @@ async function processImageGeneration(db, log, imageGenId) {
 
     // ── Step 6: 写库 & 任务完成 ──────────────────────────────────────
     db.prepare(
-      'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, completed_at = ?, updated_at = ? WHERE id = ?'
-    ).run('completed', persistedImageUrl, localPath, now2, now2, imageGenId);
+      'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, completed_at = ?, updated_at = ?, engine_config_id = COALESCE(?, engine_config_id), engine_key = COALESCE(?, engine_key), engine_ref = COALESCE(?, engine_ref) WHERE id = ?'
+    ).run(
+      'completed',
+      persistedImageUrl,
+      localPath,
+      now2,
+      now2,
+      result.engine && result.engine.config_id != null ? Number(result.engine.config_id) : null,
+      result.engine && result.engine.key ? String(result.engine.key) : null,
+      result.engine && result.engine.prompt_id ? String(result.engine.prompt_id) : null,
+      imageGenId
+    );
     notifyFreeCanvasImage(db, imageGenId, { url: persistedImageUrl, local_path: localPath || '' });
     if (row.task_id) {
       taskService.updateTaskResult(db, row.task_id, {

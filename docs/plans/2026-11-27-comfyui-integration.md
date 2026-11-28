@@ -3,7 +3,8 @@
 > 目标：把**外部 / 本地 ComfyUI** 作为一等生成引擎接入 LocalMiniDrama，覆盖「出图 / 出视频 / 超分 / 局部重绘 / 画布节点」，并保证**切换 ComfyUI 地址不影响已完成数据、不影响可恢复性**。
 
 **版本**：v1 草案（2026-11-27）
-**前置阅读**：[项目架构](../architecture.md) · [ComfyUI 原理与代理说明](../comfyui原理.txt) · [第三方代理方案](../comfyui资料1.md)
+**前置阅读**：[项目架构](../architecture.md) · [ComfyUI 配置指南](../comfyui-setup.md) · [第三方代理方案](../comfyui资料1.md)
+**进度记录**：[docs/progress.md](../progress.md)
 
 ---
 
@@ -12,8 +13,9 @@
 | 阶段 | 状态 | 交付物 |
 |------|------|--------|
 | C1 图片打通 | ✅ 2026-11-27 | `comfyuiClient.js`、`comfyuiWorkflow.js`、`routes/comfyui.js`、迁移 25、`imageClient` 分支、工作流管理页 |
-| C2 视频打通 | ⏳ 待做 | `videoClient` 分支、轮询、`engine_config_id` 归属、orphaned 状态 |
+| C2 视频打通 | 🟡 主体完成（2026-11-27） | `videoClient` comfyui 协议、`/history` 轮询、首/尾帧上传注入、`engine_config_id` 归属、本地落盘 `/static`；未做 orphaned 状态与前端专属提示 |
 | C3 引擎融合 | ⏳ 待做 | 超分替换、局部重绘、自由画布节点、per-instance 队列 |
+| P2 参考图分镜 | ✅ 首版 | `flux2-klein-ref`（Flux2-Klein ReferenceLatent，场景+角色双参考）；IPAdapter/InstantID 因实例缺自定义节点暂不可用 |
 | C4 打磨 | ⏳ 待做 | 工作流随工程导出、文档补充 |
 
 ### C1 已落地内容（可直接使用）
@@ -25,7 +27,7 @@
 | `migrations/25_comfy_workflows.sql` | `comfy_workflows` 表；`image_generations` / `video_generations` 加 `engine_config_id`、`engine_key` |
 | `src/services/comfyuiClient.js` | `/system_stats`、`/object_info`（带缓存）、`/upload/image`、`/prompt`、`/history`、`/queue`、`/view`；`ComfyUIError` 错误分类；`waitForPrompt` 轮询 |
 | `src/services/comfyuiWorkflow.js` | 工作流 JSON 校验、显式 bindings 注入、节点标题约定兜底、`/object_info` 预检、工作流 CRUD、参考图读 Buffer |
-| `src/services/comfyuiImportService.js` | **UI→API 转换器**（Reroute / Primitive / Set-Get / bypass / 控件值对齐）+ 静态校验 + 自动绑定 + 批量导入（子图暂不支持） |
+| `src/services/comfyuiImportService.js` | **UI→API 转换器**（Reroute / Primitive / Set-Get / bypass / **子图递归内联** / 控件值对齐）+ 静态校验 + 自动绑定 + 批量导入 + 健康检查 |
 | `src/routes/comfyui.js` | 工作流 CRUD、`preflight`、`dry-run`、`test`、`import-instance`（从实例批量导入）、实例 `system-stats` / `queue` / `interrupt` |
 | `src/services/imageClient.js` | `inferProtocol` 新增 `comfyui`；`callComfyUIImageApi`（上传参考图 → 注入 → 提交 → 轮询 → 用实例 host 重拼 `/view`）；返回 `engine` 元数据；`settings.max_side` 尺寸钳制 |
 | `src/services/imageService.js` | 完成时写入 `engine_config_id` / `engine_key` |
@@ -47,7 +49,18 @@
 4. 点「预检」确认节点与模型齐全 → 「预览注入」核对 JSON → 「试跑」出图；
 5. 把工作流名填进 AI 配置的模型列表（一行一个），设为默认后，分镜图 / 角色图 / 场景图即走 ComfyUI。
 
-**测试**：`test/comfyui-workflow.test.js`（19）、`test/comfyui-client.test.js`（21）、`test/comfyui-image-protocol.test.js`（6）。
+**C2 已落地（视频）**
+
+- `videoClient`：`comfyui` 协议（`inferVideoProtocol`/`resolveVideoProtocol`）、`callComfyUIVideoApi`（上传首帧/尾帧/参考图 → 注入 prompt/尺寸/seed → 提交 `/prompt`）、`pollComfyUIVideoTask`（`/history` → `/view`）；
+- 尺寸换算：`computeComfyVideoSize(aspect_ratio, resolution, settings)`（480p/720p/1080p × 画幅，16 对齐，`max_side` 限制）；
+- `videoService`：提交时写 `engine_config_id/engine_key/engine_ref`；轮询/恢复优先按 `engine_config_id` 取配置（换地址不影响在跑任务）；成片落本地并写 `/static`；
+- 绑定推断增强：从采样器/`*ImageToVideo` 的 positive/negative 上游追踪真实文本编码节点；首/尾帧从 `start_image`/`end_image` 上游追踪 `LoadImage`；
+- 新建「ComfyShare 视频（Wan2.2 / H3）」配置（`service_type=video`），模型：`G05 图生视频` / `G06 首尾帧` / `G01 图生视频` / `U08 H3 极速`；
+- 实测：G05 图生视频 480p/5s，**约 3 分钟**出片（1440×2560），`video_url=/static/...`、`engine_ref=prompt_id` 均已落库。
+
+**工作流健康状态**：`migrations/27_comfy_workflow_health.sql` + `POST /comfyui/workflows/health`，预检/导入后自动写入 `health_status`，列表显示「可用 / 缺节点模型 / 不可用」。
+
+**测试**：`test/comfyui-workflow.test.js`、`test/comfyui-client.test.js`、`test/comfyui-image-protocol.test.js`、`test/comfyui-ui-to-api.test.js`（含子图内联与「链接控件仍消费值」回归）。
 
 **C1 已知边界**：视频协议未接入（C2）；`upscale` / `inpaint` 工作流可上传但尚未有调用入口（C3）；未实现 WS 进度与 per-instance 队列。
 

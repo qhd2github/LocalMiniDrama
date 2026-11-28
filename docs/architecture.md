@@ -2,7 +2,7 @@
 
 > 版本：v1.2.10 · 许可证：MIT · 本文档基于仓库当前代码整理，用于快速理解「每一部分是什么、怎么串起来、可以怎么改」。
 
-- 导航：[项目主页](../README.md) | [快速开始](quickstart.md) | [AI 配置](configuration.md) | [ComfyUI 接入配置](comfyui-setup.md) | [画布工作流计划](plans/2026-06-15-drama-canvas-workflow-plan.md)
+- 导航：[项目主页](../README.md) | [快速开始](quickstart.md) | [AI 配置](configuration.md) | [ComfyUI 接入配置](comfyui-setup.md) | [开发进度记录](progress.md) | [画布工作流计划](plans/2026-06-15-drama-canvas-workflow-plan.md)
 
 ---
 

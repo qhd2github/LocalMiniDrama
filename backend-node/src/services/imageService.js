@@ -1,3 +1,4 @@
+const { sizeFromLongSide } = require('../utils/imageSizing');
 function list(db, query) {
   let sql = 'FROM image_generations WHERE deleted_at IS NULL';
   const params = [];
@@ -550,8 +551,20 @@ function create(db, log, req) {
     });
   }
   const mergedPrompt = mergePromptWithStyle(req.prompt || '', req.style);
-  // 优先使用请求中直接传入的 size；其次将 aspect_ratio 转成 size；未提供则存 NULL 留给 processImageGeneration 从 drama 元数据读取
+  // 优先使用请求中直接传入的 size；其次「分辨率档位 + 画幅」换算；再把 aspect_ratio 转成 size；
+  // 未提供则存 NULL 留给 processImageGeneration 从 drama 元数据读取
   let reqSize = req.size || null;
+  if (!reqSize && req.resolution) {
+    let aspect = req.aspect_ratio;
+    if (!aspect && req.drama_id) {
+      try {
+        const d = db.prepare('SELECT metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(Number(req.drama_id));
+        const meta = d && d.metadata ? (typeof d.metadata === 'string' ? JSON.parse(d.metadata) : d.metadata) : null;
+        if (meta && meta.aspect_ratio) aspect = meta.aspect_ratio;
+      } catch (_) {}
+    }
+    reqSize = sizeFromLongSide(aspect || '16:9', req.resolution) || null;
+  }
   if (!reqSize && req.aspect_ratio) {
     reqSize = aspectRatioToSize(req.aspect_ratio) || null;
   }

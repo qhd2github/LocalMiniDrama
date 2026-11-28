@@ -204,7 +204,7 @@ cd frontweb && npm install && npm run dev
 
 浏览器打开 `http://localhost:3013`，或双击根目录 **`run_dev.bat`** 一键启动。
 
-📖 [详细开发/打包/Docker 指南](docs/quickstart.md) · [AI 配置指南](docs/configuration.md) · [ComfyUI 接入配置](docs/comfyui-setup.md)
+📖 [详细开发/打包/Docker 指南](docs/quickstart.md) · [AI 配置指南](docs/configuration.md) · [ComfyUI 接入配置](docs/comfyui-setup.md) · [开发进度记录](docs/progress.md)
 
 ---
 

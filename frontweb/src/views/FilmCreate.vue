@@ -462,6 +462,25 @@
                 </el-button>
                 <el-button size="small" :disabled="!dramaId" @click="openAddCharacter">添加角色</el-button>
                 <el-button size="small" @click="showCharLibrary = true">本剧角色库</el-button>
+                <el-select
+                  v-model="characterImageModel"
+                  clearable
+                  filterable
+                  size="small"
+                  :placeholder="defaultImageModel ? '默认：' + defaultImageModel : '角色图模型（AI 配置默认）'"
+                  class="area-model-select"
+                  :title="defaultImageModel ? '默认模型：' + defaultImageModel : ''"
+                >
+                  <el-option
+                    v-for="m in imageModelOptions"
+                    :key="m"
+                    :label="m === defaultImageModel ? m + '（默认）' : m"
+                    :value="m"
+                  />
+                </el-select>
+                <el-select v-model="characterImageResolution" size="small" class="area-res-select">
+                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
               </div>
               <div class="asset-list asset-list-two">
                 <div v-for="char in characters" :key="char.id" class="asset-item asset-item-left-right">
@@ -609,6 +628,25 @@
                 <el-button type="primary" size="small" :loading="propsExtracting" :disabled="!currentEpisodeId" @click="onExtractProps">从剧本提取道具</el-button>
                 <el-button size="small" :disabled="!dramaId" @click="showAddProp = true">添加道具</el-button>
                 <el-button size="small" @click="showPropLibrary = true">本剧道具库</el-button>
+                <el-select
+                  v-model="propImageModel"
+                  clearable
+                  filterable
+                  size="small"
+                  :placeholder="defaultImageModel ? '默认：' + defaultImageModel : '道具图模型（AI 配置默认）'"
+                  class="area-model-select"
+                  :title="defaultImageModel ? '默认模型：' + defaultImageModel : ''"
+                >
+                  <el-option
+                    v-for="m in imageModelOptions"
+                    :key="m"
+                    :label="m === defaultImageModel ? m + '（默认）' : m"
+                    :value="m"
+                  />
+                </el-select>
+                <el-select v-model="propImageResolution" size="small" class="area-res-select">
+                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
               </div>
               <div class="prop-gen-mode" style="margin: 8px 0; font-size: 13px;">
                 <el-checkbox v-model="propUseQuadGrid">生成四视图道具（默认单图，纯色无缝背景）</el-checkbox>
@@ -710,6 +748,25 @@
                 </el-button>
                 <el-button size="small" :disabled="!dramaId" @click="openAddScene">添加场景</el-button>
                 <el-button size="small" @click="showSceneLibrary = true">本剧场景库</el-button>
+                <el-select
+                  v-model="sceneImageModel"
+                  clearable
+                  filterable
+                  size="small"
+                  :placeholder="defaultImageModel ? '默认：' + defaultImageModel : '场景图模型（AI 配置默认）'"
+                  class="area-model-select"
+                  :title="defaultImageModel ? '默认模型：' + defaultImageModel : ''"
+                >
+                  <el-option
+                    v-for="m in imageModelOptions"
+                    :key="m"
+                    :label="m === defaultImageModel ? m + '（默认）' : m"
+                    :value="m"
+                  />
+                </el-select>
+                <el-select v-model="sceneImageResolution" size="small" class="area-res-select">
+                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
               </div>
               <div class="scene-gen-mode" style="margin: 8px 0; font-size: 13px;">
                 <el-checkbox v-model="sceneUseQuadGrid">生成四宫格场景（默认单图）</el-checkbox>
@@ -807,6 +864,52 @@
           <span class="step-desc">根据剧本、角色、场景自动生成分镜头脚本</span>
         </h2>
         <div class="sb-config-row">
+          <label class="sb-config-item">
+            <span class="sb-config-label">分镜图模型</span>
+            <el-select
+              v-model="storyboardImageModel"
+              clearable
+              filterable
+              size="small"
+              :placeholder="defaultStoryboardImageModel ? '默认：' + defaultStoryboardImageModel : '默认'"
+              :title="defaultStoryboardImageModel ? '默认模型：' + defaultStoryboardImageModel : ''"
+              style="width: 220px"
+            >
+              <el-option
+                v-for="m in storyboardImageModelOptions"
+                :key="m"
+                :label="m === defaultStoryboardImageModel ? m + '（默认）' : m"
+                :value="m"
+              />
+            </el-select>
+            <el-select v-model="storyboardImageResolution" size="small" style="width: 130px; margin-left: 6px">
+              <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </label>
+          <span class="sb-config-divider">｜</span>
+          <label class="sb-config-item">
+            <span class="sb-config-label">视频模型</span>
+            <el-select
+              v-model="storyboardVideoModel"
+              clearable
+              filterable
+              size="small"
+              :placeholder="defaultVideoModel ? '默认：' + defaultVideoModel : '默认'"
+              :title="defaultVideoModel ? '默认模型：' + defaultVideoModel : ''"
+              style="width: 200px"
+            >
+              <el-option
+                v-for="m in videoModelOptions"
+                :key="m"
+                :label="m === defaultVideoModel ? m + '（默认）' : m"
+                :value="m"
+              />
+            </el-select>
+            <el-select v-model="storyboardVideoResolution" size="small" style="width: 110px; margin-left: 6px">
+              <el-option v-for="o in VIDEO_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </label>
+          <span class="sb-config-divider">｜</span>
           <label class="sb-config-item">
             <span class="sb-config-label">分镜数量</span>
             <el-input-number v-model="storyboardCount" :min="1" :max="200" :step="5" placeholder="自动" class="sb-config-input" />
@@ -1572,13 +1675,6 @@
       <section class="section card">
         <h2 class="section-title">视频配置</h2>
         <div class="config-grid">
-          <el-form-item label="分辨率">
-            <el-select v-model="videoResolution" style="width: 160px">
-              <el-option label="480p" value="480p" />
-              <el-option label="720p" value="720p" />
-              <el-option label="1080p" value="1080p" />
-            </el-select>
-          </el-form-item>
           <!--
           <el-form-item label="配乐">
             <el-select v-model="videoMusic" placeholder="无" clearable style="width: 160px">
@@ -2662,7 +2758,31 @@ import { sceneLibraryAPI } from '@/api/sceneLibrary'
 import { propLibraryAPI } from '@/api/propLibrary'
 import { generationSettingsAPI } from '@/api/prompts'
 import { parseScriptIntoEpisodes, episodesListToPlainScript } from '@/utils/scriptEpisodes'
-import { canUseUniversalOmniVideoApi } from '@/utils/videoOmniSupport'
+import { canUseUniversalOmniVideoApi, checkUniversalRefCount } from '@/utils/videoOmniSupport'
+import {
+  characterImageModel,
+  sceneImageModel,
+  propImageModel,
+  storyboardImageModel,
+  storyboardVideoModel,
+  imageModelOptions,
+  videoModelOptions,
+  loadGenerationModelOptions,
+  loadGenerationModelSelection,
+  bindGenerationModelPersistence,
+  resolveSelectedModel,
+  characterImageResolution,
+  sceneImageResolution,
+  propImageResolution,
+  storyboardImageResolution,
+  storyboardVideoResolution,
+  IMAGE_RESOLUTION_OPTIONS,
+  VIDEO_RESOLUTION_OPTIONS,
+  defaultImageModel,
+  defaultVideoModel,
+  defaultStoryboardImageModel,
+  storyboardImageModelOptions,
+} from '@/composables/filmCreate/useGenerationModel'
 import { exportStoryboardSheet } from '@/utils/exportStoryboardSheet'
 import StylePickerButton from '@/components/StylePickerButton.vue'
 import AIConfigContent from '@/components/AIConfigContent.vue'
@@ -2704,7 +2824,10 @@ function goCanvasMode() {
 
 const showAiConfigDialog = ref(false)
 watch(showAiConfigDialog, (open) => {
-  if (!open) invalidateActiveVideoAiConfigCache()
+  if (!open) {
+    invalidateActiveVideoAiConfigCache()
+    loadGenerationModelOptions().then(() => loadGenerationModelSelection(dramaId.value))
+  }
 })
 const storyInput = ref('')
 const storyStyle = ref('')
@@ -4317,7 +4440,8 @@ async function onGenerateSbFrameImage(sb, slot) {
       storyboard_id: sb.id,
       drama_id: dramaId.value,
       prompt,
-      model: undefined,
+      model: resolveSelectedModel(storyboardImageModel.value),
+      resolution: storyboardImageResolution.value,
       style: getSelectedStyle(),
       frame_type: frameTypeForSlot(slot),
       aspect_ratio: projectAspectRatio.value || '16:9',
@@ -4401,7 +4525,8 @@ async function onGenerateSbImage(sb) {
       storyboard_id: sb.id,
       drama_id: dramaId.value,
       prompt: sb.polished_prompt || sb.image_prompt || sb.description || '',
-      model: undefined,
+      model: resolveSelectedModel(storyboardImageModel.value),
+      resolution: storyboardImageResolution.value,
       style: getSelectedStyle(),
       frame_type: gridMode.value !== 'single' ? gridMode.value : undefined,
       aspect_ratio: projectAspectRatio.value || '16:9',
@@ -4844,6 +4969,8 @@ async function onRegenAffectedSbImages(assetKey, affectedBoards) {
           storyboard_id: sb.id,
           drama_id: dramaId.value,
           prompt,
+          model: resolveSelectedModel(storyboardImageModel.value),
+      resolution: storyboardImageResolution.value,
           style: getSelectedStyle(),
           frame_type: frameTypeForCreate,
           aspect_ratio: projectAspectRatio.value || '16:9',
@@ -6579,10 +6706,23 @@ async function onGenerateSbVideo(sb) {
       referenceUrls = [...referenceUrls, vLast]
     }
     const preferClassicPrompt = universal && !universalOmniApi
+    // 全能文案引用的 @图片N 必须与参考图数量一致，否则直接报错、不提交生成
+    if (universal) {
+      const check = checkUniversalRefCount(
+        buildSbVideoPromptForApi(sb, { preferClassicPrompt }),
+        (referenceUrls || []).length
+      )
+      if (!check.ok) {
+        ElMessageBox.alert(check.error, '参考图数量不匹配', { type: 'warning' }).catch(() => {})
+        return
+      }
+    }
     const res = await videosAPI.create({
       drama_id: dramaId.value,
       storyboard_id: sb.id,
       prompt: buildSbVideoPromptForApi(sb, { preferClassicPrompt }),
+      model: resolveSelectedModel(storyboardVideoModel.value),
+      resolution: storyboardVideoResolution.value,
       image_url: universalOmniApi ? undefined : ((vFirst || absoluteUrl) || undefined),
       first_frame_url: universalOmniApi ? undefined : (vFirst || absoluteUrl || undefined),
       last_frame_url: universalOmniApi ? undefined : vLast,
@@ -6899,6 +7039,8 @@ async function startBatchImageGeneration() {
             storyboard_id: sb.id,
             drama_id: dramaId.value,
             prompt,
+            model: resolveSelectedModel(storyboardImageModel.value),
+      resolution: storyboardImageResolution.value,
             style: getSelectedStyle(),
             frame_type: frameTypeForCreate,
             aspect_ratio: projectAspectRatio.value || '16:9',
@@ -7024,10 +7166,22 @@ async function startBatchVideoGeneration() {
           if (!universal && vLast && refUrls && !refUrls.includes(vLast)) {
             refUrls = [...refUrls, vLast]
           }
+          // 全能文案引用的 @图片N 必须与参考图数量一致，否则跳过该分镜（不提交）
+          if (universal) {
+            const check = checkUniversalRefCount(buildSbVideoPromptForApi(sb), (refUrls || []).length)
+            if (!check.ok) {
+              batchVideoErrors.value.push(`#${sb.storyboard_number ?? sb.id}: ${check.error}`)
+              batchVideoProgress.value = { ...batchVideoProgress.value, failed: batchVideoProgress.value.failed + 1 }
+              generatingSbVideoIds.delete(sb.id)
+              continue
+            }
+          }
           const res = await videosAPI.create({
             drama_id: dramaId.value,
             storyboard_id: sb.id,
             prompt: buildSbVideoPromptForApi(sb),
+            model: resolveSelectedModel(storyboardVideoModel.value),
+      resolution: storyboardVideoResolution.value,
             image_url: vFirst || undefined,
             first_frame_url: vFirst,
             last_frame_url: vLast,
@@ -7533,7 +7687,7 @@ async function runOneClickPipeline(textOnly = false) {
         try {
           const stepName = '角色图 ' + (char.name || char.id)
           const ok = await pipelineWithRetry(stepName, async () => {
-            const res = await characterAPI.generateImage(char.id, undefined, style)
+            const res = await characterAPI.generateImage(char.id, resolveSelectedModel(characterImageModel.value), style, characterImageResolution.value)
             const taskId = res?.image_generation?.task_id ?? res?.task_id
             if (taskId) {
               const result = await pollTaskWithPause(taskId, () => loadDrama())
@@ -7569,7 +7723,7 @@ async function runOneClickPipeline(textOnly = false) {
           const stepName = '场景图 ' + (scene.location || scene.id)
           const ok = await pipelineWithRetry(stepName, async () => {
             const useQuad = !!sceneUseQuadGrid.value
-            const res = await sceneAPI.generateImage({ scene_id: scene.id, model: undefined, style, use_quad_grid: useQuad })
+            const res = await sceneAPI.generateImage({ scene_id: scene.id, model: resolveSelectedModel(sceneImageModel.value), resolution: sceneImageResolution.value, style, use_quad_grid: useQuad })
             const taskId = res?.image_generation?.task_id ?? res?.task_id
             if (taskId) {
               const result = await pollTaskWithPause(taskId, () => loadDrama())
@@ -7604,7 +7758,7 @@ async function runOneClickPipeline(textOnly = false) {
         try {
           const stepName = '道具图 ' + (prop.name || prop.id)
           const ok = await pipelineWithRetry(stepName, async () => {
-            const res = await propAPI.generateImage(prop.id, undefined, style)
+            const res = await propAPI.generateImage(prop.id, resolveSelectedModel(propImageModel.value), style, propImageResolution.value)
             const taskId = res?.image_generation?.task_id ?? res?.task_id
             if (taskId) {
               const result = await pollTaskWithPause(taskId, () => loadDrama())
@@ -7661,7 +7815,8 @@ async function runOneClickPipeline(textOnly = false) {
               storyboard_id: sb.id,
               drama_id: dramaIdVal,
               prompt,
-              model: undefined,
+              model: resolveSelectedModel(storyboardImageModel.value),
+      resolution: storyboardImageResolution.value,
               style,
               frame_type: frameTypeForCreate,
               aspect_ratio: projectAspectRatio.value || '16:9',
@@ -7725,6 +7880,8 @@ async function runOneClickPipeline(textOnly = false) {
               drama_id: dramaIdVal,
               storyboard_id: sb.id,
               prompt: buildSbVideoPromptForApi(sb),
+              model: resolveSelectedModel(storyboardVideoModel.value),
+      resolution: storyboardVideoResolution.value,
               image_url: vFirst || undefined,
               first_frame_url: vFirst,
               last_frame_url: vLast,
@@ -7834,7 +7991,7 @@ async function runRepairPipeline() {
         await checkPause()
         const stepName = '角色图 ' + (char.name || char.id)
         const ok = await pipelineWithRetry(stepName, async () => {
-          const res = await characterAPI.generateImage(char.id, undefined, style)
+          const res = await characterAPI.generateImage(char.id, resolveSelectedModel(characterImageModel.value), style, characterImageResolution.value)
           const taskId = res?.image_generation?.task_id ?? res?.task_id
           if (taskId) {
             const result = await pollTaskWithPause(taskId, () => loadDrama())
@@ -7883,7 +8040,7 @@ async function runRepairPipeline() {
         const stepName = '场景图 ' + (scene.location || scene.id)
         const ok = await pipelineWithRetry(stepName, async () => {
           const useQuad = !!sceneUseQuadGrid.value
-          const res = await sceneAPI.generateImage({ scene_id: scene.id, model: undefined, style, use_quad_grid: useQuad })
+          const res = await sceneAPI.generateImage({ scene_id: scene.id, model: resolveSelectedModel(sceneImageModel.value), resolution: sceneImageResolution.value, style, use_quad_grid: useQuad })
           const taskId = res?.image_generation?.task_id ?? res?.task_id
           if (taskId) {
             const result = await pollTaskWithPause(taskId, () => loadDrama())
@@ -7933,7 +8090,7 @@ async function runRepairPipeline() {
         try {
           const stepName = '道具图 ' + (prop.name || prop.id)
           const ok = await pipelineWithRetry(stepName, async () => {
-            const res = await propAPI.generateImage(prop.id, undefined, style)
+            const res = await propAPI.generateImage(prop.id, resolveSelectedModel(propImageModel.value), style, propImageResolution.value)
             const taskId = res?.image_generation?.task_id ?? res?.task_id
             if (taskId) {
               const result = await pollTaskWithPause(taskId, () => loadDrama())
@@ -8017,7 +8174,8 @@ async function runRepairPipeline() {
             storyboard_id: sb.id,
             drama_id: dramaIdVal,
             prompt,
-            model: undefined,
+            model: resolveSelectedModel(storyboardImageModel.value),
+      resolution: storyboardImageResolution.value,
             style,
             frame_type: frameTypeForCreate,
             aspect_ratio: projectAspectRatio.value || '16:9',
@@ -8066,6 +8224,8 @@ async function runRepairPipeline() {
               drama_id: dramaIdVal,
               storyboard_id: sb.id,
               prompt: buildSbVideoPromptForApi(sb),
+              model: resolveSelectedModel(storyboardVideoModel.value),
+      resolution: storyboardVideoResolution.value,
               image_url: vFirst || undefined,
               first_frame_url: vFirst,
               last_frame_url: vLast,
@@ -8156,10 +8316,15 @@ function applyRouteToStore() {
 onMounted(async () => {
   loadPipelineConcurrency()
   applyRouteToStore()
+  bindGenerationModelPersistence(dramaId)
+  await loadGenerationModelOptions()
+  loadGenerationModelSelection(dramaId.value)
 })
 
-watch(() => route.params.id, () => {
+watch(() => route.params.id, async () => {
   applyRouteToStore()
+  await loadGenerationModelOptions()
+  loadGenerationModelSelection(dramaId.value)
 })
 
 // 剧本分集切换时同步 URL query 参数（?episode=<episode_id>），使刷新/分享页面仍保持当前选中集
@@ -9274,6 +9439,8 @@ html.light .section-desc { color: #6b7280; }
 .row { display: flex; flex-wrap: wrap; align-items: center; }
 .gap { gap: 12px; }
 .asset-actions { margin-bottom: 12px; }
+.asset-actions .area-model-select { width: 210px; margin-left: 4px; }
+.asset-actions .area-res-select { width: 130px; margin-left: 6px; }
 .asset-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));

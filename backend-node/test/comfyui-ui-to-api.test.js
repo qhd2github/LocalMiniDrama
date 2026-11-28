@@ -49,6 +49,82 @@ function node(id, type, extra = {}) {
   return { id, type, mode: 0, inputs: [], outputs: [], widgets_values: [], ...extra };
 }
 
+function buildSubgraphWorkflow() {
+  return {
+    last_node_id: 30,
+    nodes: [
+      {
+        id: 10,
+        type: 'sg1',
+        mode: 0,
+        inputs: [
+          { name: 'width', type: 'INT', link: 21 },
+          { name: 'height', type: 'INT', widget: { name: 'height' }, link: null },
+        ],
+        outputs: [{ name: 'LATENT', type: 'LATENT', links: [22] }],
+        widgets_values: [768],
+      },
+      { id: 20, type: 'PrimitiveNode', mode: 0, outputs: [{ name: 'INT', type: 'INT', links: [21] }], widgets_values: [1024] },
+      {
+        id: 30,
+        type: 'KSampler',
+        mode: 0,
+        inputs: [
+          { name: 'model', type: 'MODEL', link: null },
+          { name: 'seed', type: 'INT', widget: { name: 'seed' }, link: null },
+          { name: 'steps', type: 'INT', widget: { name: 'steps' }, link: null },
+          { name: 'cfg', type: 'FLOAT', widget: { name: 'cfg' }, link: null },
+          { name: 'sampler_name', type: 'COMBO', widget: { name: 'sampler_name' }, link: null },
+          { name: 'scheduler', type: 'COMBO', widget: { name: 'scheduler' }, link: null },
+          { name: 'positive', type: 'CONDITIONING', link: null },
+          { name: 'negative', type: 'CONDITIONING', link: null },
+          { name: 'latent_image', type: 'LATENT', link: 22 },
+          { name: 'denoise', type: 'FLOAT', widget: { name: 'denoise' }, link: null },
+        ],
+        outputs: [],
+        widgets_values: [1, 'randomize', 20, 7, 'euler', 'normal', 1],
+      },
+    ],
+    links: [
+      [21, 20, 0, 10, 0, 'INT'],
+      [22, 10, 0, 30, 8, 'LATENT'],
+    ],
+    definitions: {
+      subgraphs: [
+        {
+          id: 'sg1',
+          inputNode: { id: -10 },
+          outputNode: { id: -20 },
+          inputs: [
+            { name: 'width', type: 'INT', linkIds: [10] },
+            { name: 'height', type: 'INT', linkIds: [11] },
+          ],
+          outputs: [{ name: 'LATENT', type: 'LATENT', linkIds: [12] }],
+          nodes: [
+            {
+              id: 1,
+              type: 'EmptyLatentImage',
+              mode: 0,
+              inputs: [
+                { name: 'width', type: 'INT', widget: { name: 'width' }, link: 10 },
+                { name: 'height', type: 'INT', widget: { name: 'height' }, link: 11 },
+                { name: 'batch_size', type: 'INT', widget: { name: 'batch_size' }, link: null },
+              ],
+              outputs: [{ name: 'LATENT', type: 'LATENT', links: [12] }],
+              widgets_values: [512, 512, 1],
+            },
+          ],
+          links: [
+            { id: 10, origin_id: -10, origin_slot: 0, target_id: 1, target_slot: 0, type: 'INT' },
+            { id: 11, origin_id: -10, origin_slot: 1, target_id: 1, target_slot: 1, type: 'INT' },
+            { id: 12, origin_id: 1, origin_slot: 0, target_id: -20, target_slot: 0, type: 'LATENT' },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 function buildWorkflow() {
   return {
     last_node_id: 20,
@@ -226,12 +302,24 @@ describe('comfyui UI → API 转换', () => {
     assert.ok(analysis.missingRequired.some((m) => m.includes('vae')));
   });
 
-  it('含子图时明确跳过', () => {
-    const wf = buildWorkflow();
-    wf.definitions = { subgraphs: [{ id: 'sg-1', nodes: [] }] };
+  it('内联子图：外连线 → 子图输入，子图输出 → 外层下游，控件字面量回填', () => {
+    const wf = buildSubgraphWorkflow();
     const out = svc.convertUiWorkflow(wf, OBJECT_INFO);
-    assert.equal(out.ok, false);
-    assert.match(out.reason, /子图/);
+    assert.equal(out.ok, true, out.reason);
+    const p = out.prompt;
+    // 子图内部节点被重命名并展开
+    assert.ok(p['10:1'], '子图内节点应以 实例id:内部id 命名');
+    assert.equal(p['10:1'].class_type, 'EmptyLatentImage');
+    // 外连线（PrimitiveNode=1024）穿过子图输入注入到 width
+    assert.equal(p['10:1'].inputs.width, 1024);
+    // 实例上作为控件的输入用字面量回填 height
+    assert.equal(p['10:1'].inputs.height, 768);
+    assert.equal(p['10:1'].inputs.batch_size, 1);
+    // 子图输出映射到外层下游
+    assert.deepEqual(p['30'].inputs.latent_image, ['10:1', 0]);
+    // 实例节点本身不进入 prompt
+    assert.equal(p['10'], undefined);
+    assert.equal(out.stats.subgraphs, 1);
   });
 
   it('UI 格式但缺少 class_type（API 格式误当 UI）会失败', () => {

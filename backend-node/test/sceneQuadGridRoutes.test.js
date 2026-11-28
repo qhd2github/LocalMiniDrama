@@ -72,7 +72,7 @@ describe('POST /scenes/generate-image honors use_quad_grid (issue #29)', () => {
     assert.equal(res.payload.data.message, '场景四视图生成任务已提交');
   });
 
-  it('keeps legacy four-view behavior for callers that omit the flag', async () => {
+  it('defaults to single-image when the flag is omitted', async () => {
     let called = null;
     sceneService.generateSceneSingleImage = async () => {
       called = 'single';
@@ -84,7 +84,8 @@ describe('POST /scenes/generate-image honors use_quad_grid (issue #29)', () => {
     };
 
     await callRoute('generateImage', { scene_id: 3 });
-    assert.equal(called, 'four_view');
+    // 默认改为单图（背景参考最常用）；四视图需显式传 use_quad_grid=true
+    assert.equal(called, 'single');
   });
 });
 

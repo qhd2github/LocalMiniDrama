@@ -368,28 +368,42 @@ const OUTPUT_KEYS_BY_KIND = {
 /**
  * 从 /history 条目里提取产物文件（不含 host，只有 filename/subfolder/type）。
  */
+const VIDEO_FILE_EXT = /\.(mp4|webm|mov|mkv|m4v)$/i;
+
 function collectOutputFiles(entry, { kind = 'image', outputNodes = null } = {}) {
   const outputs = entry && entry.outputs && typeof entry.outputs === 'object' ? entry.outputs : {};
   const nodeIds = Array.isArray(outputNodes) && outputNodes.length > 0
     ? outputNodes.map(String)
     : Object.keys(outputs);
   const wanted = OUTPUT_KEYS_BY_KIND[kind] || OUTPUT_KEYS_BY_KIND.image;
+  // 视频工作流常见两种输出：videos/gifs 键，或 images 键里放 mp4（meta kind=video，如 ZealmanVideoOutput）
+  const keys = kind === 'video'
+    ? Array.from(new Set([...wanted, 'images']))
+    : wanted;
   const files = [];
   for (const nodeId of nodeIds) {
     const output = outputs[nodeId];
     if (!output || typeof output !== 'object') continue;
-    for (const key of wanted) {
+    for (const key of keys) {
       const list = output[key];
       if (!Array.isArray(list)) continue;
       for (const file of list) {
         if (!file || !file.filename) continue;
+        const filename = String(file.filename);
+        const looksVideo = VIDEO_FILE_EXT.test(filename) || (file.metadata && String(file.metadata.kind) === 'video');
+        // images 键按扩展名/meta 过滤，避免把静帧当视频；图片模式反向跳过视频文件
+        if (key === 'images') {
+          if (kind === 'video' && !looksVideo) continue;
+          if (kind !== 'video' && looksVideo) continue;
+        }
         files.push({
-          filename: String(file.filename),
+          filename,
           subfolder: String(file.subfolder || ''),
           type: String(file.type || 'output'),
           output_key: key,
           node_id: nodeId,
-          animated: !!file.animated,
+          animated: !!file.animated || (key === 'images' && looksVideo),
+          metadata: file.metadata || null,
         });
       }
     }

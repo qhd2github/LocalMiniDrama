@@ -53,6 +53,8 @@ export function canUseUniversalOmniVideoApi(cfg) {
   if (proto === 'agnes' || provider === 'agnes' || /agnes-video/.test(model)) {
     return true
   }
+  // ComfyUI + MiniMax H3 参考工作流：多图参考（后端注入 ref_image_0..N），同样按 omni 顺序发参考图
+  if (proto === 'comfyui' && /(minimax|h3)/i.test(model)) return true
   // 低价 Seedance2（ohmybb）：厂商预设全部支持全能多图（2.5 最多 30 张，其余最多 9 张）
   if (provider === 'cheap_seedance2' || /^wb-seedance-2/.test(model) || /^yk-seedance/.test(model) || /^mb-minimax[-_]?h3/.test(model) || model === 'doubao-seedance-2-0-mini-480p' || model === 'seedance2.5-full-480p' || model === 'mb-seedance2.5-480p') return true
   // Seedance 2.x 家族（含 doubao-seedance-2.5-260628 等新版本）本身支持多图参考，
@@ -64,4 +66,31 @@ export function canUseUniversalOmniVideoApi(cfg) {
     return true
   }
   return false
+}
+
+/** 提取全能文案里的 @图片N 序号（去重升序） */
+export function extractUniversalRefIndexes(text) {
+  const idx = Array.from(String(text || '').matchAll(/@\s*图\s*片\s*(\d+)/g)).map((m) => Number(m[1]))
+  return Array.from(new Set(idx.filter((n) => Number.isFinite(n) && n > 0))).sort((a, b) => a - b)
+}
+
+/**
+ * 校验「全能文案引用的 @图片N」与「实际参考图槽位数量」是否匹配。
+ * 不一致时返回错误文案，调用方应直接中止生成（不再静默降级）。
+ */
+export function checkUniversalRefCount(text, slotCount) {
+  const indexes = extractUniversalRefIndexes(text)
+  const slots = Math.max(0, Number(slotCount) || 0)
+  if (indexes.length === 0) return { ok: true, indexes, slots }
+  const maxIndex = indexes[indexes.length - 1]
+  if (maxIndex > slots) {
+    const missing = indexes.filter((n) => n > slots).map((n) => `@图片${n}`)
+    return {
+      ok: false,
+      indexes,
+      slots,
+      error: `全能文案引用了 ${missing.join('、')}，但当前只有 ${slots} 个参考图槽位（场景 / 角色 / 道具）。请补齐对应图片，或修改全能文案后再生成。`,
+    }
+  }
+  return { ok: true, indexes, slots }
 }

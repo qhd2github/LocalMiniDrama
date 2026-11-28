@@ -7,6 +7,7 @@ import { generationAPI } from '@/api/generation'
 import { uploadAPI } from '@/api/upload'
 import { useGenerationTaskStore, GEN_RESOURCE } from '@/stores/generationTaskStore'
 import { buildExtractTaskMeta, isEpisodeExtractRunning } from '@/composables/useGenerationTaskSync'
+import { characterImageModel, characterImageResolution, resolveSelectedModel } from './useGenerationModel'
 
 /**
  * 角色管理 Composable
@@ -339,7 +340,7 @@ export function useCharacters(deps) {
     generatingCharIds.add(char.id)
     genStore.markRunning(meta)
     try {
-      const res = await characterAPI.generateImage(char.id, undefined, getSelectedStyle())
+      const res = await characterAPI.generateImage(char.id, resolveSelectedModel(characterImageModel.value), getSelectedStyle(), characterImageResolution.value)
       const taskId = res?.image_generation?.task_id ?? res?.task_id
       if (taskId) {
         const pollRes = await pollTask(taskId, () => loadDrama(), meta)

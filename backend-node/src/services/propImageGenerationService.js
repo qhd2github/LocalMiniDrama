@@ -63,6 +63,11 @@ async function processPropImageGeneration(db, log, taskId, propId, opts) {
   if (propRatio) imageSize = aspectRatioToSize(propRatio);
   if (!imageSize && dramaMeta && dramaMeta.aspect_ratio) imageSize = aspectRatioToSize(dramaMeta.aspect_ratio);
   if (!imageSize) imageSize = cfg?.style?.default_image_size || '1920x1920';
+  // 前端给了分辨率档位时，按道具画幅等比换算（短边=档位）
+  if (opts && opts.resolution) {
+    const sized = require('../utils/imageSizing').sizeFromLongSide(propRatio || (dramaMeta && dramaMeta.aspect_ratio) || '1:1', opts.resolution);
+    if (sized) imageSize = sized;
+  }
   const fullPrompt = appendPrompt(String(prop.prompt).trim(), style);
   // 与角色/场景一致：使用前端「图片生成模型」选择的 model；未传时用 YAML default_image_provider 兜底
   const model = (opts && opts.model) ? String(opts.model).trim() || null : null;

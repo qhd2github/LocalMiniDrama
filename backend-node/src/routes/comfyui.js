@@ -151,9 +151,20 @@ function routes(db, log) {
         const parsed = workflowStore.parseRow(db.prepare('SELECT * FROM comfy_workflows WHERE id = ?').get(item.id));
         const info = await comfyClient.objectInfo(cfg, { noCache: req.body?.no_cache === true });
         const result = workflowStore.preflight(parsed, info);
+        const status = !result.ok
+          ? (result.missingClasses.length || result.missingModels.length ? 'missing' : 'invalid')
+          : 'ok';
+        workflowStore.setWorkflowHealth(db, item.id, status, {
+          config_id: cfg.id,
+          config_name: cfg.name,
+          base_url: cfg.base_url,
+          missingClasses: result.missingClasses,
+          missingModels: result.missingModels,
+        });
         response.success(res, {
           ...result,
           config: { id: cfg.id, name: cfg.name, base_url: cfg.base_url },
+          health_status: status,
         });
       } catch (err) {
         log.error('comfyui preflight', { error: err.message, kind: err.kind });
@@ -236,6 +247,23 @@ function routes(db, log) {
       } catch (err) {
         log.error('comfyui testRun', { error: err.message });
         response.internalError(res, err.message);
+      }
+    },
+
+    /** 批量刷新工作流健康状态（节点/模型是否齐全），结果写回列表 */
+    checkHealth: async (req, res) => {
+      const cfg = requireConfig(req, res, 'image');
+      if (!cfg) return;
+      try {
+        const svc = require('../services/comfyuiImportService');
+        const summary = await svc.checkHealth(db, cfg, {
+          ids: Array.isArray(req.body?.ids) ? req.body.ids : undefined,
+          noCache: req.body?.no_cache === true,
+        });
+        response.success(res, summary);
+      } catch (err) {
+        log.error('comfyui checkHealth', { error: err.message, kind: err.kind });
+        response.badRequest(res, err.message || '健康检查失败');
       }
     },
 

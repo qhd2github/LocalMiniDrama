@@ -5,6 +5,7 @@ import { sceneLibraryAPI } from '@/api/sceneLibrary'
 import { uploadAPI } from '@/api/upload'
 import { useGenerationTaskStore, GEN_RESOURCE } from '@/stores/generationTaskStore'
 import { buildExtractTaskMeta, isEpisodeExtractRunning } from '@/composables/useGenerationTaskSync'
+import { sceneImageModel, sceneImageResolution, resolveSelectedModel } from './useGenerationModel'
 
 /**
  * 场景管理 Composable
@@ -318,7 +319,8 @@ export function useScenes(deps) {
     try {
       const res = await sceneAPI.generateImage({
         scene_id: scene.id,
-        model: undefined,
+        model: resolveSelectedModel(sceneImageModel.value),
+        resolution: sceneImageResolution.value,
         style: getSelectedStyle(),
         use_quad_grid: !!useQuadGrid
       })

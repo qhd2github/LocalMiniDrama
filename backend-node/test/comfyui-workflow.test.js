@@ -169,6 +169,28 @@ describe('comfyuiWorkflow.buildPrompt', () => {
     assert.equal(built.prompt['21'].inputs.image, 'second.png');
   });
 
+  it('注入 H3 的 megapixels（分辨率档位）与 seconds/aspect_ratio', () => {
+    const graph = {
+      174: { class_type: 'ZealmanH3PickReferenceMedia', inputs: { megapixels: 0.4, seconds: 5, aspect_ratio: '1:1 (Square)', prompt: '' } },
+    };
+    const built = workflow.buildPrompt(
+      {
+        workflow: graph,
+        bindings: {
+          megapixels: { node: '174', input: 'megapixels' },
+          seconds: { node: '174', input: 'seconds' },
+          aspect_ratio: { node: '174', input: 'aspect_ratio' },
+        },
+        defaults: {},
+      },
+      { megapixels: 2, seconds: 10, aspect_ratio: '16:9 (Widescreen)' }
+    );
+    assert.equal(built.ok, true, built.error);
+    assert.equal(built.prompt['174'].inputs.megapixels, 2);
+    assert.equal(built.prompt['174'].inputs.seconds, 10);
+    assert.equal(built.prompt['174'].inputs.aspect_ratio, '16:9 (Widescreen)');
+  });
+
   it('fails when bindings point to a non-existent node', () => {
     const built = workflow.buildPrompt(
       { workflow: IMAGE_WORKFLOW, bindings: { positive: { node: '999', input: 'text' } }, defaults: {} },

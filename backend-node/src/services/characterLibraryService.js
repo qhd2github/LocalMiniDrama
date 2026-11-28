@@ -529,7 +529,7 @@ async function generateCharacterPromptOnly(db, log, cfg, characterId, modelName,
   return { ok: true, polished_prompt: polishedPrompt };
 }
 
-async function generateCharacterFourViewImage(db, log, cfg, characterId, modelName, style) {
+async function generateCharacterFourViewImage(db, log, cfg, characterId, modelName, style, resolution) {
   const charRow = db.prepare(
     'SELECT id, drama_id, name, appearance, description, polished_prompt, negative_prompt FROM characters WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(characterId));
@@ -588,12 +588,25 @@ async function generateCharacterFourViewImage(db, log, cfg, characterId, modelNa
   }
 
   const userNeg = imageClient.resolveAssetUserNegativeForApi(modelName, charRow.negative_prompt);
+  // 角色四视图默认 1792x1024；前端给了分辨率档位时按项目画幅等比换算（短边=档位）
+  let imageSize = '1792x1024';
+  if (resolution) {
+    let aspect = '16:9';
+    try {
+      const meta = dramaFull.metadata
+        ? (typeof dramaFull.metadata === 'string' ? JSON.parse(dramaFull.metadata) : dramaFull.metadata)
+        : null;
+      if (meta && meta.aspect_ratio) aspect = meta.aspect_ratio;
+    } catch (_) {}
+    const sized = require('../utils/imageSizing').sizeFromLongSide(aspect, resolution);
+    if (sized) imageSize = sized;
+  }
   const imageGen = imageClient.createAndGenerateImage(db, log, {
     drama_id: charRow.drama_id,
     character_id: charRow.id,
     prompt: imagePrompt,
     model: modelName || undefined,
-    size: '1792x1024',
+    size: imageSize,
     quality: 'standard',
     provider: 'openai',
     user_negative_prompt: userNeg || undefined,

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 
 import {
   canUseUniversalOmniVideoApi,
+  checkUniversalRefCount,
+  extractUniversalRefIndexes,
   isSeedance2VideoModel,
   parseAiConfigSettings,
   videoModelNameFromAiConfig,
@@ -32,6 +34,14 @@ test('isSeedance2VideoModel recognizes 2.x official names and gateway aliases', 
   assert.equal(isSeedance2VideoModel('jimeng-video-seedance-2.0'), true)
   assert.equal(isSeedance2VideoModel('mingiz-sd2'), true)
   assert.equal(isSeedance2VideoModel(''), false)
+})
+
+test('ComfyUI + MiniMax H3 默认模型可走全能多图参考', () => {
+  const base = { provider: 'comfyui', api_protocol: 'comfyui' }
+  assert.equal(canUseUniversalOmniVideoApi({ ...base, default_model: 'U01-minimax_h3多图参考生视频加速版' }), true)
+  assert.equal(canUseUniversalOmniVideoApi({ ...base, model: ['U06-minimax_h3_多图参考生视频V9'] }), true)
+  // 非 H3 的 ComfyUI 工作流（Wan）不走 omni 顺序
+  assert.equal(canUseUniversalOmniVideoApi({ ...base, default_model: 'G05-图生视频-Wan2.2-LightX2V最强动态' }), false)
 })
 
 test('isSeedance2VideoModel rejects 1.x models', () => {
@@ -80,4 +90,16 @@ test('non omni-capable models without opt-in are rejected', () => {
     false
   )
   assert.equal(canUseUniversalOmniVideoApi(null), false)
+})
+
+test('@图片N 引用数量与参考图槽位不一致时应阻止生成', () => {
+  assert.deepEqual(extractUniversalRefIndexes('@图片1 场景，@图片3 铅笔，@图片1 重复'), [1, 3])
+  const ok = checkUniversalRefCount('@图片1 与 @图片2', 2)
+  assert.equal(ok.ok, true)
+  const bad = checkUniversalRefCount('@图片1 场景，@图片3 铅笔', 2)
+  assert.equal(bad.ok, false)
+  assert.match(bad.error, /@图片3/)
+  assert.match(bad.error, /只有 2 个参考图槽位/)
+  // 没有任何 @图片N 时不拦截
+  assert.equal(checkUniversalRefCount('普通文案', 0).ok, true)
 })

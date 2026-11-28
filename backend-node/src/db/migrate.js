@@ -517,6 +517,30 @@ function ensureAllColumns(database) {
     )`);
   } catch (_) {}
 
+  // --- comfy_workflows（ComfyUI 工作流模板 + 健康状态） ---
+  try {
+    database.exec(`CREATE TABLE IF NOT EXISTS comfy_workflows (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      name          TEXT NOT NULL,
+      kind          TEXT NOT NULL DEFAULT 'image',
+      workflow_json TEXT NOT NULL,
+      bindings      TEXT NOT NULL DEFAULT '{}',
+      defaults      TEXT NOT NULL DEFAULT '{}',
+      instance_ids  TEXT,
+      output_nodes  TEXT,
+      requires      TEXT,
+      notes         TEXT,
+      created_at    TEXT NOT NULL DEFAULT '',
+      updated_at    TEXT NOT NULL DEFAULT '',
+      deleted_at    TEXT
+    )`);
+  } catch (_) {}
+  ensureColumns(database, 'comfy_workflows', [
+    { name: 'health_status',     type: 'TEXT' },
+    { name: 'health_json',       type: 'TEXT' },
+    { name: 'health_checked_at', type: 'TEXT' },
+  ]);
+
   // --- global_settings（全局键值设置表） ---
   try {
     database.exec(`CREATE TABLE IF NOT EXISTS global_settings (

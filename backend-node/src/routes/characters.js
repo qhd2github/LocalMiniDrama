@@ -103,7 +103,8 @@ function routes(db, cfg, log, uploadService) {
           cfg,
           req.params.id,
           body.model,
-          body.style
+          body.style,
+          body.resolution != null ? Number(body.resolution) : undefined
         );
         if (!out.ok) {
           if (out.error === 'character not found') return response.notFound(res, '角色不存在');

@@ -103,13 +103,14 @@ function routes(db, log, cfg) {
         const modelName = body.model || undefined;
         const style = body.style || undefined;
         // use_quad_grid：前端场景区复选框显式传入。勾选走四视图，取消勾选走单图；
-        // 未传该字段的旧调用方（画布、旧详情页）保持四视图行为不变
+        // 默认改为「单图」——背景参考最常用，四视图仅用于做场景设定集
         const useQuadGrid = body.use_quad_grid == null
-          ? true
+          ? false
           : (body.use_quad_grid === true || body.use_quad_grid === 1 || body.use_quad_grid === 'true');
+        const resolution = body.resolution != null ? Number(body.resolution) : undefined;
         const out = useQuadGrid
-          ? await sceneService.generateSceneFourViewImage(db, log, cfg, sceneId, modelName, style)
-          : await sceneService.generateSceneSingleImage(db, log, cfg, sceneId, modelName, style);
+          ? await sceneService.generateSceneFourViewImage(db, log, cfg, sceneId, modelName, style, resolution)
+          : await sceneService.generateSceneSingleImage(db, log, cfg, sceneId, modelName, style, resolution);
         if (!out.ok) {
           if (out.error === 'scene not found') return response.notFound(res, '场景不存在');
           if (out.error === 'unauthorized') return response.notFound(res, '剧集不存在或无权限');

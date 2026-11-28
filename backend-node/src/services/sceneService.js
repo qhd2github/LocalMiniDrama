@@ -3,6 +3,28 @@ const imageClient = require('./imageClient');
 const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
 const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
+const { aspectRatioToSize } = require('./imageService');
+
+/** 场景图尺寸：优先按项目画幅（16:9/9:16/1:1…），回退 1792x1024 */
+function resolveSceneImageSize(dramaRow, cfg, resolution) {
+  try {
+    const meta = dramaRow && dramaRow.metadata
+      ? (typeof dramaRow.metadata === 'string' ? JSON.parse(dramaRow.metadata) : dramaRow.metadata)
+      : null;
+    if (resolution) {
+      const sized = require('../utils/imageSizing').sizeFromLongSide(
+        (meta && meta.aspect_ratio) || '16:9',
+        resolution
+      );
+      if (sized) return sized;
+    }
+    if (meta && meta.aspect_ratio) {
+      const size = aspectRatioToSize(meta.aspect_ratio);
+      if (size) return size;
+    }
+  } catch (_) {}
+  return cfg?.style?.default_image_size || '1792x1024';
+}
 
 function applySceneStyleOverride(cfg, styleOverride) {
   const o = (styleOverride || '').toString().trim();
@@ -310,7 +332,7 @@ async function generateSceneSinglePromptOnly(db, log, cfg, sceneId, modelName, s
  * Step 2: 图片AI根据描述生成 16:9 四格场景参考图
  * 如果已有 polished_prompt（预生成的完整提示词），直接使用，跳过 Step 1
  */
-async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, style) {
+async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, style, resolution) {
   const sceneRow = db.prepare(
     'SELECT id, drama_id, location, time, prompt, polished_prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(sceneId));
@@ -371,7 +393,7 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
     scene_id: sceneId,
     prompt: imagePrompt,
     model: modelName || undefined,
-    size: '1792x1024',
+    size: resolveSceneImageSize(dramaFull, mergedCfg, resolution),
     quality: 'standard',
     provider: 'openai',
   });
@@ -386,7 +408,7 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
  * Step 1: 文本AI将 location/time/prompt 转换为单图场景描述
  * Step 2: 图片AI根据描述生成单张场景参考图
  */
-async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style) {
+async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style, resolution) {
   const sceneRow = db.prepare(
     'SELECT id, drama_id, location, time, prompt, polished_prompt, polished_prompt_single FROM scenes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(sceneId));
@@ -448,7 +470,7 @@ async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style)
     scene_id: sceneId,
     prompt: imagePrompt,
     model: modelName || undefined,
-    size: '1792x1024',
+    size: resolveSceneImageSize(dramaFull, mergedCfg, resolution),
     quality: 'standard',
     provider: 'openai',
   });

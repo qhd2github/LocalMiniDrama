@@ -27,6 +27,9 @@ const BINDING_FIELDS = {
   denoise: '重绘幅度',
   fps: '帧率',
   duration: '时长（秒）',
+  seconds: '时长（秒，H3 参考节点）',
+  megapixels: '目标百万像素（H3 参考节点，如 2.0 = 1080p）',
+  aspect_ratio: '画幅字符串（H3 参考节点，如 9:16 (Portrait Widescreen)）',
   first_frame: '首帧图',
   last_frame: '尾帧图',
   reference_images: '参考图（可多张，按顺序）',
@@ -40,7 +43,7 @@ const ARRAY_FIELDS = new Set(['reference_images']);
 
 /** 数值型字段：注入前转 Number，非法值直接忽略 */
 const NUMERIC_FIELDS = new Set([
-  'width', 'height', 'batch_size', 'seed', 'steps', 'cfg', 'denoise', 'fps', 'duration',
+  'width', 'height', 'batch_size', 'seed', 'steps', 'cfg', 'denoise', 'fps', 'duration', 'seconds', 'megapixels',
 ]);
 
 /** ComfyUI 里代表「模型文件名」的输入名，用于预检 */
@@ -386,6 +389,9 @@ function rowToItem(row, { withJson = true } = {}) {
     instance_ids: parseJsonField(row.instance_ids, null),
     output_nodes: parseJsonField(row.output_nodes, null),
     notes: row.notes || '',
+    health_status: row.health_status || null,
+    health: parseJsonField(row.health_json, null),
+    health_checked_at: row.health_checked_at || null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -512,6 +518,33 @@ function updateWorkflow(db, id, patch = {}) {
   return { ok: true, id: Number(id) };
 }
 
+/**
+ * 保存工作流健康状态（由预检/导入后批量检查写入）
+ * @param {'ok'|'missing'|'invalid'|'unknown'} status
+ * @param {object} detail { config_id, missingClasses, missingModels, invalidValues, missingRequired, error }
+ */
+function setWorkflowHealth(db, id, status, detail) {
+  const now = new Date().toISOString();
+  try {
+    db.prepare(
+      'UPDATE comfy_workflows SET health_status = ?, health_json = ?, health_checked_at = ?, updated_at = updated_at WHERE id = ? AND deleted_at IS NULL'
+    ).run(String(status), JSON.stringify(detail || {}), now, Number(id));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function clearWorkflowHealth(db, ids) {
+  const list = Array.isArray(ids) ? ids : null;
+  if (!list) {
+    db.prepare('UPDATE comfy_workflows SET health_status = NULL, health_json = NULL, health_checked_at = NULL WHERE deleted_at IS NULL').run();
+    return;
+  }
+  const stmt = db.prepare('UPDATE comfy_workflows SET health_status = NULL, health_json = NULL, health_checked_at = NULL WHERE id = ?');
+  for (const id of list) stmt.run(Number(id));
+}
+
 function deleteWorkflow(db, id) {
   const info = db
     .prepare('UPDATE comfy_workflows SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL')
@@ -599,6 +632,8 @@ module.exports = {
   createWorkflow,
   updateWorkflow,
   deleteWorkflow,
+  setWorkflowHealth,
+  clearWorkflowHealth,
   readImageBuffer,
   guessMimeFromName,
   parseJsonField,

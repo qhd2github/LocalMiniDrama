@@ -20,6 +20,7 @@
       <el-button :icon="Refresh" @click="load">刷新</el-button>
       <el-button type="primary" :icon="Plus" @click="openCreate">新建工作流</el-button>
       <el-button :icon="Download" :loading="importing" @click="onImportFromInstance">从实例导入</el-button>
+      <el-button :icon="CircleCheck" :loading="healthChecking" @click="onCheckHealth">刷新健康状态</el-button>
       <span v-if="configs.length" class="instance-hint">
         实例：{{ configs.map((c) => c.name || c.base_url).join('、') }}
       </span>
@@ -38,7 +39,27 @@
       <el-table-column label="绑定" width="90">
         <template #default="{ row }">{{ Object.keys(row.bindings || {}).length }} 项</template>
       </el-table-column>
-      <el-table-column prop="notes" label="备注" min-width="140" show-overflow-tooltip />
+      <el-table-column prop="notes" label="备注" min-width="120" show-overflow-tooltip />
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <el-tooltip v-if="row.health_status" placement="top" :show-arrow="false">
+            <template #content>
+              <div class="health-tip">
+                <div>实例：{{ row.health?.config_name || row.health?.config_id || '—' }}</div>
+                <div v-if="row.health?.missingClasses?.length">缺节点：{{ row.health.missingClasses.join(', ') }}</div>
+                <div v-if="row.health?.missingModels?.length">缺模型：{{ row.health.missingModels.map((m) => m.value || m).join(', ') }}</div>
+                <div v-if="row.health?.error">错误：{{ row.health.error }}</div>
+                <div v-if="row.health?.missingRequired?.length">缺必填：{{ row.health.missingRequired.slice(0, 4).join(', ') }}</div>
+                <div v-if="row.health_checked_at">检查时间：{{ formatTime(row.health_checked_at) }}</div>
+              </div>
+            </template>
+            <el-tag size="small" :type="healthTagType(row.health_status)">
+              {{ healthLabel(row.health_status) }}
+            </el-tag>
+          </el-tooltip>
+          <el-tag v-else size="small" type="info">未检查</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="updated_at" label="更新时间" width="180">
         <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
       </el-table-column>
@@ -237,7 +258,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Download } from '@element-plus/icons-vue'
+import { Plus, Refresh, Download, CircleCheck } from '@element-plus/icons-vue'
 import { comfyuiAPI } from '@/api/comfyui'
 import { taskAPI } from '@/api/task'
 
@@ -255,6 +276,7 @@ const kinds = ref(['image', 'video', 'upscale', 'inpaint'])
 const bindingFields = ref({})
 const kindFilter = ref('')
 const importing = ref(false)
+const healthChecking = ref(false)
 const importReport = ref(null)
 const importReportVisible = ref(false)
 
@@ -313,6 +335,30 @@ function emptyForm() {
     defaultsText: '',
     outputNodesText: '',
     notes: ''
+  }
+}
+
+const HEALTH_LABEL = { ok: '可用', missing: '缺节点/模型', invalid: '不可用' }
+const HEALTH_TAG_TYPE = { ok: 'success', missing: 'warning', invalid: 'danger' }
+
+function healthLabel(status) {
+  return HEALTH_LABEL[status] || status
+}
+
+function healthTagType(status) {
+  return HEALTH_TAG_TYPE[status] || 'info'
+}
+
+async function onCheckHealth() {
+  healthChecking.value = true
+  try {
+    const summary = await comfyuiAPI.checkHealth({})
+    ElMessage.success(`检查完成：可用 ${summary.ok}，缺节点/模型 ${summary.missing}，不可用 ${summary.invalid}`)
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message || '健康检查失败')
+  } finally {
+    healthChecking.value = false
   }
 }
 
@@ -705,6 +751,12 @@ onMounted(load)
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
+}
+.health-tip {
+  line-height: 1.7;
+  font-size: 12px;
+  max-width: 420px;
+  word-break: break-all;
 }
 .import-body {
   margin-top: 12px;

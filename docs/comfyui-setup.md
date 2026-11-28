@@ -247,13 +247,21 @@ reference_images → 13 / image     ← 第 2 张（场景）
 | `Note` / `MarkdownNote` / `Label` 等纯显示节点 | 跳过 |
 | bypass（mode 4） | 按类型透传上游 |
 | 静音（mode 2） | 视为不可用，缺失必填链路时该工作流会被跳过 |
-| 子图（subgraph） | **暂不支持**，直接跳过并提示 |
+| 子图（subgraph） | ✅ 支持递归内联（`definitions.subgraphs`，含嵌套） |
 | 音频类工作流 | 跳过（项目当前只支持 image/video/upscale/inpaint） |
 
 **命名与重复**
 
 - 工作流名 = JSON 文件名（同名文件在不同目录时才加「目录-」前缀）；
 - 再次导入时同名默认**跳过**；需要覆盖时调用接口传 `{"overwrite": true}`。
+
+**健康状态（新增）**
+
+导入结束后会自动跑一次全量体检，结果缓存到 `comfy_workflows.health_status`：
+
+- 列表「状态」列：`可用` / `缺节点/模型` / `不可用`，悬停可看具体缺失项与检查时间；
+- 手动刷新：工具栏「刷新健康状态」；单条「预检」也会更新该条状态；
+- 换实例/换镜像后点一次刷新，就能一眼看到哪些工作流失效（不用逐个点）。
 
 **导入后建议**
 
@@ -296,6 +304,23 @@ reference_images → 13 / image     ← 第 2 张（场景）
 **并发建议**：`AI 配置 → 生成设置` 里把「图片并发」调成 **1**（本地单卡同时跑两个 SDXL 很容易爆显存）。
 
 ---
+
+### 6.1 生成时临时切换模型 / 分辨率（按区域，新增）
+
+模型与分辨率都放在**各自的生成区域**里，留空/默认 = 用「AI 配置」里的默认值：
+
+| 位置 | 模型下拉 | 分辨率下拉 |
+|---|---|---|
+| 资源管理 → 角色生成 | 角色图模型 | 1024 / 1280 / 1536（长边） |
+| 资源管理 → 场景生成 | 场景图模型 | 同上 |
+| 资源管理 → 道具生成 | 道具图模型 | 同上 |
+| 分镜生成区顶部 | 分镜图模型 / 视频模型 | 图片：1024/1280/1536（长边）；视频：480p/720p/1080p |
+
+- 图片分辨率语义 = **长边像素**（16:9 + 1536 → 1536×864；9:16 + 1536 → 864×1536；1:1 → 1536×1536）；
+- 视频分辨率语义 = **短边档位**（16:9 + 1080p → 1920×1080；9:16 → 1080×1920）；
+- 图片 ComfyUI 配置的 `settings.max_side` 已调到 **1536**，否则 1536 档会被压缩；
+- 选择按项目记在 `localStorage`（`lmd:genModel:<dramaId>`，键含 `*Resolution`），刷新/切项目不串；
+- 选中的模型随请求发给后端；未注册的 ComfyUI 工作流会直接报错（不会静默替换）。
 
 ## 7. 预检 → 预览注入 → 试跑 → 正式出图
 
@@ -438,6 +463,105 @@ reference_images → 13 / image     ← 第 2 张（场景）
 日志位置：开发模式看终端输出；Electron 版看 `%APPDATA%\localminidrama-desktop\backend\logs`（若开启 `LOG_FILE`）或应用内任务错误信息。
 
 ---
+
+## 11.1 视频生成（C2）
+
+- 「AI 配置」里 `service_type=video` + 接口规范 ComfyUI 原生，模型填视频工作流名（如 `G05-图生视频-Wan2.2-LightX2V最强动态`）；
+- 分镜生成视频时会把**首帧图**上传到 ComfyUI `input/` 并注入 `LoadImage`，首尾帧工作流另外注入尾帧；
+- 尺寸按 `resolution`（480p/720p/1080p）× 项目画幅换算；`settings.max_side` 可限制长边，`settings.fps` 可覆盖帧率；
+- 时长以工作流绑定为准（`duration` 绑定到 Frames/秒数节点）；
+- 实测 Wan2.2 LightX2V：480p/5s 约 **3 分钟**，成片自动下载到 `projects/.../videos/` 并写 `/static`。
+
+> 提示：**首帧请用干净的单帧画面**（分镜首帧/角色肖像），不要用「角色四视图/设定图」当首帧——多格拼贴会被原样当成起始帧。
+
+## 11.2 参考图分镜（角色/场景一致性）
+
+内置两条工作流：**`flux2-klein-ref`（720×1280，9:16）** 与 **`flux2-klein-ref-169`（1280×720，16:9）**，基于 Flux2-Klein 的 `ReferenceLatent` 多图参考管线（不是 IPAdapter）。
+
+| 项 | 说明 |
+|---|---|
+| 模型 | `flux/flux-2-klein-9b-fp8.safetensors` + `qwen_3_8b_fp8mixed`（flux2 clip）+ `flux2-vae` |
+| 参考图 | **参考图 1 = 场景/构图**，**参考图 2 = 角色**（`LoadImage → ImageScaleToTotalPixels → VAEEncode → ReferenceLatent` 串联） |
+| 出图 | 4 步（Klein few-step）、CFG 1、固定 **720×1280（9:16）** |
+| 绑定 | `positive` / `seed` / `reference_images[2]` |
+| 参考图数量 | 项目组装顺序是「场景 → 角色 → 道具」；只有 1 张时会自动补位（重复最后一张），完全没有参考图会明确报错 |
+
+**用法**：分镜（经典模式）→ 生成分镜参考图 → 模型选 `flux2-klein-ref`。实测同一分镜（场景=旧公寓、角色=林薇）出图：房间结构、窗光、沙发、纸箱与场景图一致，人物发型/脸型跟随角色图。
+
+> ⚠️ 这台实例**没装** `ComfyUI_IPAdapter_plus` / `ComfyUI_InstantID` / `PuLID_ComfyUI`，所以 `easy ipadapterApply`、`easy instantIDApply`、`easy pulIDApply` **运行时会报 “you need to install 'ComfyUI_IPAdapter_plus'”**。要用 IPAdapter/InstantID 需先在该实例安装对应自定义节点（或在镜像里自带）。当前可用的一致性方案就是上面的 Flux2-Klein `ReferenceLatent`。
+
+> 若项目画幅是 16:9，需要另建一条 `flux2-klein-ref-16x9`（把 `Flux2Scheduler`/`EmptyFlux2LatentImage` 改成 1280×720）。
+
+## 11.3 MiniMax H3 参考生视频（多图参考）
+
+H3 的参考链路与 Wan/LTX 不同：参考图不是 `LoadImage`，而是参考节点上的 **文件名控件**。
+
+| 环节 | 说明 |
+|---|---|
+| 参考节点 | `ZealmanH3PickReferenceMedia`（`ref_image_0..8` 为控件，值 = 已上传到 `input/` 的文件名） |
+| 视频节点 | `MiniMaxH3ReferenceToVideo`（`ref_images.ref_image_N` 来自参考节点的输出） |
+| 提示词 | 参考节点的 `prompt` 要求 **结构化 JSON**：`subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music` |
+| 画幅 | `aspect_ratio` 为枚举字符串，如 `9:16 (Portrait Widescreen)` |
+| 时长 | 参考节点 `seconds`（秒，1~150）；项目会优先用**分镜时长**（`storyboards.duration`） |
+| 产物 | 输出在 `outputs[node].images` 里（mp4，`metadata.kind=video`）+ `animated` 标记 |
+
+后端已自动处理（`callComfyUIVideoApi`）：
+
+1. 识别 `ZealmanH3PickReferenceMedia` → 把项目组装的参考图（场景 → 角色）依次注入 `ref_image_0..N`；
+2. 把项目提示词包装成上面的结构化 JSON（`<Subject 1>` 环境、`<Subject 2..>` 人物，要求保持人脸/发型/服装一致）；
+3. 画幅由项目 `aspect_ratio` 映射为 H3 枚举；`seconds` 取分镜时长；
+4. 轮询时能从 `images` 键里的 mp4 正确取产物。
+
+**实测**：`U01-minimax_h3多图参考生视频加速版` + 2 张参考图（旧公寓场景 + 林薇角色）→ 15s / 1440×2560 / H.264+AAC，人物与场景均与参考图一致。
+
+> 耗时参考：H3「加速版」15 秒片约 **5 分钟**；1080p（megapixels=2.0）5 秒片约 **6.5 分钟**，720p（0.9）约 3 分钟。草稿建议 720p。
+
+**分辨率与画面清晰度**
+
+- H3 的清晰度由参考节点 `megapixels` 决定：**480p≈0.4 / 720p≈0.9 / 1080p≈2.0**（后端按「视频配置 → 分辨率」自动换算并注入，日志会打印）；
+- 成片归一化策略（`videoService.normalizeVideoFileToTargetPixels`）：
+  - 尺寸已匹配 → **跳过重编码**（避免二次压缩掉细节）；
+  - 模型输出**小于**目标 → **不放大**（放大只会更糊），保留原分辨率并写警告日志；
+  - 需要缩小 → `lanczos` 缩放 + `crf 18` 高质量档。
+> 该 pod 没有 `minimax_h3_image_*` 权重，所以 **H3 只能做视频**（A02/A03/A04 的 H3 出图工作流会报缺模型）。
+
+### 全能文案 → H3 语法（自动翻译）
+
+H3 不认项目「全能模式」的 `@图片N` / `分镜N：T秒：` 语法，后端会在提交时自动翻译（`services/h3UniversalPrompt.js`）：
+
+| 全能文案 | H3 语法 |
+|---|---|
+| `@图片1`、`@图片2` | `<Picture 1>`、`<Picture 2>`；**N 超过实际参考图数量时直接报错并中止生成** |
+| `分镜1：3秒：…`、`分镜2：5秒：…` | `[Shot 1] At 00:00.000, …`、`[Shot 2] At 00:03.000, …`（时间码 = 该镜头起始时间） |
+| `台词：“别怕”` / `对白：…` | `<d>[Chinese] 别怕</d>` |
+| `音效：…` / `环境音：…` | JSON 的 `overall_soundscape` |
+| `主题：…` / `摘要：…` | JSON 的 `summary` |
+
+同时生成 `subject_definitions` / `retention_analysis`（1=环境、2..=人物），与 `ref_image_0..N` 的注入顺序一致。
+前端 `canUseUniversalOmniVideoApi` 已支持「ComfyUI + MiniMax H3 默认模型」走 omni 参考顺序（否则只会发场景图）。
+
+> 注意：H3 的 `seconds` 由**分镜时长**决定；如果全能文案里写的是 3×5=15 秒，而分镜时长设成 5 秒，视频只会渲染前 5 秒。
+
+**引用数量必须与参考图一致（硬校验）**
+
+- 前端：单条/批量生成前都会校验「全能文案里的 `@图片N` 最大值 ≤ 参考图槽位数」，不一致直接弹窗阻止，不提交任务；
+- 后端：`@图片N` 超过参考图数量时，`callComfyUIVideoApi` 直接返回错误，**不会提交到 ComfyUI**；任务状态为 failed 并带可读原因（如：“全能文案引用了 @图片3、@图片4，但当前只选了 2 张参考图…”）。
+- 参考图槽位顺序：场景 → 角色 → 道具（与全能模式提示词中的编号一致）。
+
+
+## 11.4 画幅与分辨率（横竖 / 清晰度怎么配）
+
+视频的「横竖」和「像素」由三层决定，别只改一层：
+
+| 层级 | 在哪改 | 说明 |
+|---|---|---|
+| **画幅（横竖）** | 剧集页顶部「🚀 一键全流程」右侧下拉（16:9 / 9:16 / 3:4 / 1:1 / 4:3 / 21:9）→ 写入 `dramas.metadata.aspect_ratio` | 唯一决定横/竖的开关；同时影响分镜图、场景图、道具图、视频 |
+| **分辨率档位** | 「视频配置 → 分辨率」（480p / 720p / 1080p，默认已改为 **1080p**） | 生成阶段实际像素；Wan 系注入 `width/height`，H3 系换算为 `megapixels`（480p≈0.4 / 720p≈0.9 / 1080p≈2.0） |
+| **落盘像素** | `videoService.resolutionTargetPixels(aspect, resolution)` | 按「短边=resolution」计算：16:9 + 1080p → **1920×1080**，9:16 → 1080×1920；未选档位时退回按画幅的高像素表（16:9 → 2560×1440） |
+| 工作流内部尺寸 | 工作流 JSON 的尺寸节点 / AI 配置 `settings.max_side` | `max_side` 现在是 1920，1080p 才不会被压回 720p |
+
+> 视频长度由**分镜时长**（`storyboards.duration`）决定，不是请求里的 `duration`。
+> 旧视频不会自动改尺寸，需要重新生成。
 
 ## 12. 当前能力边界（C1）
 

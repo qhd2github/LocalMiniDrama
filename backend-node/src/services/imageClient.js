@@ -1472,9 +1472,13 @@ async function callComfyUIImageApi(db, config, log, opts) {
   }
   const parsed = workflowStore.parseRow(row);
   if (!parsed) return { error: `ComfyUI 工作流「${model}」的 JSON 无法解析` };
-
+  // 工作流声明的参考图槽位数量：不足时补位，完全没图时明确报错（避免 LoadImage 用占位图跑出错误结果）
+  const refBinding = parsed.bindings && parsed.bindings.reference_images;
+  const refSlots = Array.isArray(refBinding) ? refBinding.filter(Boolean).length : refBinding ? 1 : 0;
   const settings = comfy.parseSettings(config);
-  const maxRefs = Math.max(0, Math.min(9, Number(settings.max_reference_images ?? 4)));
+  // 上传上限：工作流声明的槽位数（有绑定时），避免上传用不到的参考图
+  const configuredMax = Math.max(0, Math.min(9, Number(settings.max_reference_images ?? 4)));
+  const maxRefs = refSlots > 0 ? Math.min(configuredMax || 9, refSlots) : configuredMax;
   const rawRefs = Array.isArray(reference_image_urls) ? reference_image_urls.filter(Boolean) : [];
   const refNames = [];
   for (const ref of rawRefs.slice(0, maxRefs)) {
@@ -1502,6 +1506,23 @@ async function callComfyUIImageApi(db, config, log, opts) {
     } catch (e) {
       log.warn('[ComfyUI图生] 参考图上传失败，已跳过', { image_gen_id, error: e.message, kind: e.kind });
     }
+  }
+
+  if (refSlots > 0 && refNames.length === 0) {
+    return {
+      error: `工作流「${model}」需要 ${refSlots} 张参考图，但当前分镜没有可用的角色/场景图（请先生成角色图与场景图，或换用纯文生图工作流）`,
+    };
+  }
+  let refNamesForPrompt = refNames.slice();
+  while (refNamesForPrompt.length > 0 && refNamesForPrompt.length < refSlots) {
+    refNamesForPrompt.push(refNamesForPrompt[refNamesForPrompt.length - 1]);
+  }
+  if (refNamesForPrompt.length !== refNames.length) {
+    log.info('[ComfyUI图生] 参考图不足，已用最后一张补位', {
+      image_gen_id,
+      provided: refNames.length,
+      slots: refSlots,
+    });
   }
 
   const parsedSize = parseSizeToWidthHeight(size);
@@ -1532,7 +1553,7 @@ async function callComfyUIImageApi(db, config, log, opts) {
     height,
     batch_size: 1,
     seed,
-    reference_images: refNames,
+    reference_images: refNamesForPrompt,
   });
   if (!built.ok) return { error: built.error };
 

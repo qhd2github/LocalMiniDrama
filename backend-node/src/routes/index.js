@@ -329,6 +329,7 @@ function setupRouter(cfg, db, log) {
   r.post('/comfyui/workflows/:id/dry-run', comfyui.dryRun);
   r.post('/comfyui/workflows/:id/test', comfyui.testRun);
   r.post('/comfyui/workflows/import-instance', comfyui.importInstance);
+  r.post('/comfyui/workflows/health', comfyui.checkHealth);
   r.get('/comfyui/instances/system-stats', comfyui.systemStats);
   r.get('/comfyui/instances/queue', comfyui.queue);
   r.post('/comfyui/instances/interrupt', comfyui.interrupt);

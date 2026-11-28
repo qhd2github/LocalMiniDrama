@@ -97,7 +97,7 @@ const videoClient = require('./videoClient');
 const taskService = require('./taskService');
 const { ipv4Request, formatNetError } = require('../utils/ipv4Http');
 const storageLayout = require('./storageLayout');
-const { getFfmpegPath, hasLocalFfmpeg } = require('../utils/ffmpegPath');
+const { getFfmpegPath, getFfprobePath, hasLocalFfmpeg } = require('../utils/ffmpegPath');
 
 /** @returns {{ dir: string, relPrefix: string }} 与图片 uploads 一致的工程子目录规则 */
 function resolveVideosDir(storagePath, projectSubdir) {
@@ -242,16 +242,50 @@ function targetVideoPixelsForAspect(aspectRatio) {
 /**
  * 用 ffmpeg 将视频缩放并加黑边到固定分辨率，避免 Grok 等返回实际像素不一致导致连播时画面跳动。
  */
+/** ffprobe 读视频像素（失败返回 null） */
+function probeVideoPixels(absPath) {
+  if (!absPath || !fs.existsSync(absPath)) return null;
+  try {
+    const { spawnSync } = require('child_process');
+    const r = spawnSync(
+      getFfprobePath(),
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', absPath],
+      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }
+    );
+    if (r.status !== 0) return null;
+    const m = String(r.stdout || '').trim().match(/^(\d+)x(\d+)/);
+    return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function normalizeVideoFileToTargetPixels(absPath, tw, th, log, videoGenId) {
   if (!absPath || !tw || !th || !fs.existsSync(absPath)) return false;
   if (!hasLocalFfmpeg()) {
     log.info('[视频] 未找到 ffmpeg，跳过画幅归一化', { videoGenId });
     return false;
   }
+  // 尺寸已匹配 → 不做重编码（重编码会损失细节）
+  const src = probeVideoPixels(absPath);
+  if (src && Math.abs(src.w - tw) <= 2 && Math.abs(src.h - th) <= 2) {
+    log.info('[视频] 尺寸已匹配，跳过重新编码', { videoGenId, w: src.w, h: src.h });
+    return false;
+  }
+  // 源比目标小 → 不放大（放大只会更糊），保留原分辨率并提示
+  if (src && (src.w < tw - 2 || src.h < th - 2)) {
+    log.warn('[视频] 模型输出分辨率低于目标，已保留原始尺寸（未放大）', {
+      videoGenId,
+      source: `${src.w}x${src.h}`,
+      target: `${tw}x${th}`,
+    });
+    return false;
+  }
   const ffmpeg = getFfmpegPath();
-  const vf = `scale=${tw}:${th}:force_original_aspect_ratio=decrease,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2:black`;
+  const vf = `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2:black`;
   const tmpOut = absPath + '.norm-' + randomUUID().slice(0, 8) + (path.extname(absPath) || '.mp4');
-  const baseArgs = ['-y', '-i', absPath, '-vf', vf, '-c:v', 'libx264', '-preset', 'fast', '-crf', '23', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+  // 只用高质量档：crf 18 + slow 以尽量减少二次编码损失
+  const baseArgs = ['-y', '-i', absPath, '-vf', vf, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
   let r = spawnSync(ffmpeg, [...baseArgs, '-c:a', 'copy', tmpOut], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (r.status !== 0) {
     r = spawnSync(ffmpeg, [...baseArgs, '-an', tmpOut], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -280,10 +314,31 @@ function normalizeVideoFileToTargetPixels(absPath, tw, th, log, videoGenId) {
   }
 }
 
+/** 分辨率档位 → 目标短边像素（480/720/1080） */
+const RESOLUTION_SHORT_SIDE = { '480p': 480, '720p': 720, '1080p': 1080 };
+
+/**
+ * 按「画幅 + 分辨率档位」算落盘目标像素；
+ * 未指定 resolution 时退回按画幅的高像素表（兼容历史行为）。
+ */
+function resolutionTargetPixels(aspectRatio, resolution) {
+  const short = RESOLUTION_SHORT_SIDE[String(resolution || '').toLowerCase().trim()];
+  if (!short) return targetVideoPixelsForAspect(aspectRatio);
+  const m = String(aspectRatio || '16:9').trim().match(/^(\d+)\s*:\s*(\d+)$/);
+  if (!m) return targetVideoPixelsForAspect(aspectRatio);
+  const a = parseInt(m[1], 10);
+  const b = parseInt(m[2], 10);
+  if (!a || !b) return targetVideoPixelsForAspect(aspectRatio);
+  const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+  if (a >= b) return { w: even((short * a) / b), h: short };
+  return { w: short, h: even((short * b) / a) };
+}
+
 function maybeNormalizeVideoAfterDownload(storagePath, localPath, row, videoGenId, log) {
   if (!localPath) return;
   const abs = path.join(storagePath, localPath);
-  const dim = targetVideoPixelsForAspect(row.aspect_ratio);
+  // 分辨率档位优先（1080p → 1920×1080 / 1080×1920）；未选档位时按画幅高像素表
+  const dim = resolutionTargetPixels(row.aspect_ratio, row.resolution);
   normalizeVideoFileToTargetPixels(abs, dim.w, dim.h, log, videoGenId);
 }
 
@@ -361,15 +416,17 @@ async function finalizeSuccessfulVideo(db, log, videoGenId, row, rowForAspect, v
     return { ok: false, error: errMsg };
   }
 
+  // 落库优先用本地 /static：换 ComfyUI 地址 / 云端链接过期后历史视频仍可播放
+  const persistedVideoUrl = localPath ? '/static/' + String(localPath).replace(/^\/+/, '') : videoUrl;
   try {
     db.prepare(
       'UPDATE video_generations SET status = ?, video_url = ?, local_path = ?, completed_at = ?, updated_at = ? WHERE id = ?'
-    ).run('completed', videoUrl, localPath, now, now, videoGenId);
+    ).run('completed', persistedVideoUrl, localPath, now, now, videoGenId);
   } catch (e) {
     if ((e.message || '').includes('completed_at')) {
       db.prepare(
         'UPDATE video_generations SET status = ?, video_url = ?, local_path = ?, updated_at = ? WHERE id = ?'
-      ).run('completed', videoUrl, localPath, now, videoGenId);
+      ).run('completed', persistedVideoUrl, localPath, now, videoGenId);
     } else throw e;
   }
   try {
@@ -384,24 +441,25 @@ async function finalizeSuccessfulVideo(db, log, videoGenId, row, rowForAspect, v
   if (row.storyboard_id) {
     try {
       db.prepare('UPDATE storyboards SET video_url = ?, local_path = ?, updated_at = ? WHERE id = ?').run(
-        videoUrl, localPath, now, row.storyboard_id
+        persistedVideoUrl, localPath, now, row.storyboard_id
       );
       log.info('Updated storyboard video' + (logLabel ? ` (${logLabel})` : ''), {
         storyboard_id: row.storyboard_id,
-        video_url: videoUrl,
+        video_url: persistedVideoUrl,
       });
     } catch (_) {}
   }
   if (row.task_id) {
     taskService.updateTaskResult(db, row.task_id, {
       video_generation_id: videoGenId,
-      video_url: videoUrl,
+      video_url: persistedVideoUrl,
+      local_path: localPath,
       status: 'completed',
     });
   }
   log.info('Video generation completed' + (logLabel ? ` (${logLabel})` : ''), {
     id: videoGenId,
-    video_url: videoUrl,
+    video_url: persistedVideoUrl,
     local_path: localPath,
   });
   return { ok: true, local_path: localPath };
@@ -437,6 +495,21 @@ async function pollProviderTaskAndFinalize(db, log, videoGenId, row, rowForAspec
 }
 
 /**
+ * 取任务所属实例配置：优先用提交时固化的 engine_config_id，
+ * 取不到再回退「按 model 猜默认配置」（兼容历史数据/云端任务）。
+ */
+function resolveVideoConfigForRow(db, row) {
+  if (row && row.engine_config_id != null) {
+    try {
+      const aiConfigService = require('./aiConfigService');
+      const cfg = aiConfigService.getConfig(db, Number(row.engine_config_id));
+      if (cfg && cfg.is_active !== false) return cfg;
+    } catch (_) {}
+  }
+  return videoClient.getDefaultVideoConfig(db, row ? row.model : undefined);
+}
+
+/**
  * 恢复对厂商异步任务的轮询（需已持久化 provider_task_id；调用方须先将记录置为 processing）
  */
 async function resumePollForVideoGeneration(db, log, videoGenId) {
@@ -449,7 +522,7 @@ async function resumePollForVideoGeneration(db, log, videoGenId) {
   const providerTaskId = row.provider_task_id && String(row.provider_task_id).trim();
   if (!providerTaskId) return;
 
-  const config = videoClient.getDefaultVideoConfig(db, row.model);
+  const config = resolveVideoConfigForRow(db, row);
   if (!config) {
     const now = new Date().toISOString();
     setVideoGenFailed(db, videoGenId, '未配置视频模型', now);
@@ -602,7 +675,7 @@ async function processVideoGeneration(db, log, videoGenId) {
     const storageLocalPath = path.isAbsolute(cfg.storage?.local_path)
       ? cfg.storage.local_path
       : path.join(process.cwd(), cfg.storage?.local_path || './data/storage');
-    const config = videoClient.getDefaultVideoConfig(db, row.model);
+    const config = resolveVideoConfigForRow(db, row);
     if (!config) {
       setVideoGenFailed(db, videoGenId, '未配置视频模型', now);
       if (row.task_id) taskService.updateTaskError(db, row.task_id, '未配置视频模型');
@@ -651,12 +724,17 @@ async function processVideoGeneration(db, log, videoGenId) {
       ? explicitProtocol === 'dashscope'
       : String(config.provider || '').trim().toLowerCase() === 'dashscope';
     if (row.task_id && hasOmniRefs) {
+      const comfyProto =
+        String(config.api_protocol || '').toLowerCase() === 'comfyui' ||
+        String(config.provider || '').toLowerCase() === 'comfyui';
       taskService.updateTaskStatus(
         db,
         row.task_id,
         'processing',
         5,
-        `正在上传 ${reference_urls.length} 张参考图到图床…`
+        comfyProto
+          ? `正在上传 ${reference_urls.length} 张参考图到 ComfyUI…`
+          : `正在上传 ${reference_urls.length} 张参考图到图床…`
       );
     }
     const result = await videoClient.callVideoApi(db, log, {
@@ -698,9 +776,15 @@ async function processVideoGeneration(db, log, videoGenId) {
       return;
     }
     if (result.task_id) {
+      // 固化提交时的实例配置：之后切 ComfyUI 地址/换 pod，在跑任务仍按原实例轮询
+      const engineConfigId = result.engine && result.engine.config_id != null
+        ? Number(result.engine.config_id)
+        : (config && config.id != null ? Number(config.id) : null);
+      const engineKey = (result.engine && result.engine.key) || (String(config?.api_protocol || '').toLowerCase() === 'comfyui' ? 'comfyui' : null);
+      const engineRef = (result.engine && result.engine.prompt_id) || null;
       db.prepare(
-        'UPDATE video_generations SET status = ?, provider_task_id = ?, updated_at = ? WHERE id = ?'
-      ).run('processing', result.task_id, now2, videoGenId);
+        'UPDATE video_generations SET status = ?, provider_task_id = ?, updated_at = ?, engine_config_id = COALESCE(?, engine_config_id), engine_key = COALESCE(?, engine_key), engine_ref = COALESCE(?, engine_ref) WHERE id = ?'
+      ).run('processing', result.task_id, now2, engineConfigId, engineKey, engineRef, videoGenId);
       await pollProviderTaskAndFinalize(db, log, videoGenId, row, rowForAspect, result.task_id, config);
       return;
     }
@@ -777,6 +861,7 @@ function deleteById(db, log, id) {
 }
 
 module.exports = {
+  resolutionTargetPixels,
   list,
   getById,
   createGeneration,

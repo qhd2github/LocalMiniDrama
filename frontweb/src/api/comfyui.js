@@ -26,6 +26,10 @@ export const comfyuiAPI = {
   testRun(id, body) {
     return request.post(`/comfyui/workflows/${id}/test`, body || {})
   },
+  /** 批量刷新工作流健康状态（节点/模型是否齐全） */
+  checkHealth(body) {
+    return request.post('/comfyui/workflows/health', body || {})
+  },
   /** 从 ComfyUI 实例的 /userdata 批量导入已保存的工作流（UI 格式自动转 API 格式） */
   importFromInstance(body) {
     return request.post('/comfyui/workflows/import-instance', body || {})

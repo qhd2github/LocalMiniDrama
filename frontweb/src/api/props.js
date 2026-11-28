@@ -16,9 +16,12 @@ export const propAPI = {
   generatePrompt(id, model, style) {
     return request.post(`/props/${id}/generate-prompt`, { model, style })
   },
-  generateImage(id, model, style) {
+  generateImage(id, model, style, resolution) {
     const body = { model, style }
-    if (body.model == null && body.style == null) return request.post(`/props/${id}/generate`)
+    if (resolution != null) body.resolution = resolution
+    if (body.model == null && body.style == null && body.resolution == null) {
+      return request.post(`/props/${id}/generate`)
+    }
     return request.post(`/props/${id}/generate`, body)
   },
   extractFromScript(episodeId) {

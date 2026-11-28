@@ -5,6 +5,7 @@ import { propLibraryAPI } from '@/api/propLibrary'
 import { uploadAPI } from '@/api/upload'
 import { useGenerationTaskStore, GEN_RESOURCE } from '@/stores/generationTaskStore'
 import { buildExtractTaskMeta, isEpisodeExtractRunning } from '@/composables/useGenerationTaskSync'
+import { propImageModel, propImageResolution, resolveSelectedModel } from './useGenerationModel'
 
 /**
  * 道具管理 Composable
@@ -301,7 +302,7 @@ export function useProps(deps) {
     generatingPropIds.add(prop.id)
     genStore.markRunning(meta)
     try {
-      const res = await propAPI.generateImage(prop.id, undefined, getSelectedStyle(), !!useQuadGrid)
+      const res = await propAPI.generateImage(prop.id, resolveSelectedModel(propImageModel.value), getSelectedStyle(), propImageResolution.value)
       const taskId = res?.task_id
       if (taskId) {
         const pollRes = await pollTask(taskId, () => loadDrama(), meta)

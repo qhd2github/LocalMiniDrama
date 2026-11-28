@@ -36,6 +36,7 @@ function inferVideoProtocol(provider) {
   if (p === 'xai' || p === 'grok') return 'xai';
   if (p === 'agnes') return 'agnes';
   if (p === 'minimax_h3') return 'minimax_h3';
+  if (p === 'comfyui' || p === 'comfy') return 'comfyui';
   return 'openai';
 }
 
@@ -4157,6 +4158,347 @@ async function callMinimaxH3VideoApi(config, log, opts) {
  * ?????? API?ChatFire/?? ? ?????
  * @returns {Promise<{ task_id?: string, video_url?: string, error?: string }>}
  */
+/**
+ * ComfyUI 视频：按已注册工作流提交任务。
+ * 约定：
+ * - model = 工作流名（comfy_workflows.kind = video，找不到时退回任意 kind）
+ * - 首帧/尾帧 → 上传到 input/ 后分别注入 first_frame / last_frame 绑定
+ * - 返回 { task_id: prompt_id }，轮询走 pollComfyUIVideoTask
+ */
+function parseVideoShortSide(resolution) {
+  const r = String(resolution || '').toLowerCase().trim();
+  const named = { '480p': 480, '540p': 540, '720p': 720, '1080p': 1080, '1440p': 1440, '2160p': 2160, '4k': 2160 };
+  if (named[r]) return named[r];
+  const m = r.match(/(\d{3,4})\s*p/);
+  return m ? Number(m[1]) : 0;
+}
+
+function computeComfyVideoSize(aspectRatio, resolution, settings) {
+  const ratio = String(aspectRatio || '').replace(/：/g, ':').trim();
+  let short = parseVideoShortSide(resolution) || Number(settings.default_short_side) || 480;
+  let w;
+  let h;
+  if (ratio === '9:16') {
+    w = short;
+    h = Math.round((short * 16) / 9);
+  } else if (ratio === '16:9') {
+    h = short;
+    w = Math.round((short * 16) / 9);
+  } else if (ratio === '1:1') {
+    w = short;
+    h = short;
+  } else if (ratio === '4:3') {
+    h = short;
+    w = Math.round((short * 4) / 3);
+  } else if (ratio === '3:4') {
+    w = short;
+    h = Math.round((short * 4) / 3);
+  } else {
+    h = short;
+    w = Math.round((short * 16) / 9);
+  }
+  const maxSide = Number(settings.max_side);
+  if (Number.isFinite(maxSide) && maxSide > 0) {
+    const longest = Math.max(w, h);
+    if (longest > maxSide) {
+      const scale = maxSide / longest;
+      w *= scale;
+      h *= scale;
+    }
+  }
+  const align = (v) => Math.max(64, Math.round(v / 16) * 16);
+  return { width: align(w), height: align(h) };
+}
+
+/** 分辨率档位 → H3 参考节点的 megapixels（480p≈0.4MP / 720p≈0.9MP / 1080p≈2.0MP） */
+const H3_MEGAPIXELS_BY_RESOLUTION = { '480p': 0.4, '720p': 0.9, '1080p': 2.0, '2160p': 8.3 };
+
+function h3MegapixelsForResolution(resolution) {
+  return H3_MEGAPIXELS_BY_RESOLUTION[String(resolution || '').toLowerCase().trim()];
+}
+
+/** 项目画幅 → ZealmanH3PickReferenceMedia.aspect_ratio 枚举 */
+function h3AspectRatioLabel(aspectRatio) {
+  const r = String(aspectRatio || '').replace(/：/g, ':').trim();
+  const map = {
+    '1:1': '1:1 (Square)',
+    '2:3': '2:3 (Portrait Photo)',
+    '3:2': '3:2 (Photo)',
+    '3:4': '3:4 (Portrait Standard)',
+    '4:3': '4:3 (Standard)',
+    '9:16': '9:16 (Portrait Widescreen)',
+    '16:9': '16:9 (Widescreen)',
+    '21:9': '21:9 (Ultrawide)',
+  };
+  return map[r] || '9:16 (Portrait Widescreen)';
+}
+
+/**
+ * 把项目的自由文本提示词包装成 H3 参考节点的结构化 JSON。
+ * H3 期望 { subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music }
+ * 参考图顺序：1=场景/环境，2..=角色。
+ */
+function buildH3ReferencePrompt(userPrompt, refRoles) {
+  const roles = Array.isArray(refRoles) ? refRoles : [];
+  const subjectDefs = roles.map((role, i) => {
+    const idx = i + 1;
+    if (role === 'environment') {
+      return `<Subject ${idx}> is the environment/location shown in <Picture ${idx}>, keep its architecture, props, lighting and atmosphere consistent.`;
+    }
+    return `<Subject ${idx}> is the person shown in <Picture ${idx}>, keep face, hairstyle, body shape and costume consistent with the reference picture.`;
+  });
+  const retention = roles.map((role, i) => {
+    const idx = i + 1;
+    return role === 'environment'
+      ? `<Subject ${idx}> (environment): fully_preserved - keep the same room/location layout, props and light mood as <Picture ${idx}>.`
+      : `<Subject ${idx}> (character): fully_preserved - keep the same face, hair and costume as <Picture ${idx}>.`;
+  });
+  const promptText = String(userPrompt || '').trim() || 'cinematic shot following the reference pictures';
+  return JSON.stringify(
+    {
+      subject_definitions: subjectDefs,
+      summary: promptText,
+      retention_analysis: retention,
+      detailed_description: `${promptText}
+
+Use <Picture 1..${roles.length}> as the identity/appearance reference; keep every subject consistent with its reference picture, no extra characters, no style drift.`,
+      overall_soundscape: '',
+      non_diegetic_music: 'N/A',
+    },
+    null,
+    0
+  );
+}
+
+async function callComfyUIVideoApi(db, config, log, opts) {
+  const comfy = require('./comfyuiClient');
+  const workflowStore = require('./comfyuiWorkflow');
+  const {
+    prompt, model, duration, aspect_ratio, resolution, seed,
+    image_url, first_frame_url, last_frame_url, reference_urls,
+    files_base_url, storage_local_path, video_gen_id,
+  } = opts;
+
+  const row = workflowStore.findWorkflowByName(db, model, 'video') || workflowStore.findWorkflowByName(db, model);
+  if (!row) {
+    return { error: `ComfyUI 视频工作流「${model}」未注册，请先在「AI 配置 → ComfyUI 工作流」中导入` };
+  }
+  const parsed = workflowStore.parseRow(row);
+  if (!parsed) return { error: `ComfyUI 工作流「${model}」的 JSON 无法解析` };
+  const settings = comfy.parseSettings(config);
+
+  const uploadRef = async (ref, tag) => {
+    if (!ref) return null;
+    try {
+      const buffer = await workflowStore.readImageBuffer(ref, { storage_local_path, files_base_url });
+      if (!buffer || !buffer.length) {
+        log.warn('[ComfyUI视频] 图片无法读取，已跳过', { video_gen_id, tag, ref: String(ref).slice(0, 120) });
+        return null;
+      }
+      const ext = (String(ref).match(/\.(png|jpe?g|webp|bmp)$/i) || ['.png'])[0].toLowerCase();
+      const uploaded = await comfy.uploadImage(config, {
+        buffer,
+        filename: `lmd_v${video_gen_id || 'x'}_${tag}${ext}`,
+        mimeType: workflowStore.guessMimeFromName(ext),
+      });
+      return uploaded.name;
+    } catch (e) {
+      log.warn('[ComfyUI视频] 图片上传失败，已跳过', { video_gen_id, tag, error: e.message, kind: e.kind });
+      return null;
+    }
+  };
+
+  const firstRef = first_frame_url || image_url || null;
+  const firstFrame = await uploadRef(firstRef, 'first');
+  const lastFrame = await uploadRef(last_frame_url, 'last');
+  const maxRefs = Math.max(0, Math.min(9, Number(settings.max_reference_images ?? 4)));
+  const refNames = [];
+  for (const ref of (Array.isArray(reference_urls) ? reference_urls : []).slice(0, maxRefs)) {
+    const name = await uploadRef(ref, `ref${refNames.length}`);
+    if (name) refNames.push(name);
+  }
+
+  const { width, height } = computeComfyVideoSize(aspect_ratio, resolution, settings);
+
+  // 全能文案引用图与所选参考图数量不一致 → 直接报错，不提交生成
+  const h3RefUtil = require('./h3UniversalPrompt');
+  const referenced = h3RefUtil.extractRefIndexes(prompt);
+  if (referenced.length > 0) {
+    const maxRef = referenced[referenced.length - 1];
+    if (maxRef > refNames.length) {
+      return {
+        error: `全能文案引用了 ${referenced.filter((n) => n > refNames.length).map((n) => '@图片' + n).join('、')}，但当前只选了 ${refNames.length} 张参考图（场景 ${refNames.length > 0 ? 1 : 0} + 角色/道具 ${Math.max(0, refNames.length - 1)}）。请补齐参考图或修改文案后再生成。`,
+      };
+    }
+  }
+
+  // ── MiniMax H3 参考节点：ref_image_N 是「文件名控件」，prompt 需要结构化 JSON ──
+  const pickEntry = Object.entries(parsed.workflow || {}).find(
+    ([, n]) => n && n.class_type === 'ZealmanH3PickReferenceMedia'
+  );
+  let effectiveParsed = parsed;
+  let positivePrompt = prompt;
+  let secondsParam = Number(duration) > 0 ? Math.round(Number(duration)) : undefined;
+  let aspectParam = undefined;
+  let megapixelsParam = undefined;
+  if (pickEntry) {
+    const pickId = pickEntry[0];
+    const pickInputs = pickEntry[1].inputs || {};
+    const slots = Object.keys(pickInputs).filter((k) => /^ref_image_\d+$/.test(k)).length;
+    const targets = [];
+    for (let i = 0; i < Math.min(refNames.length, slots); i += 1) {
+      targets.push({ node: pickId, input: `ref_image_${i}` });
+    }
+    const roles = refNames.map((_, i) => (i === 0 ? 'environment' : 'character'));
+    // 全能片段文案（@图片N / 分镜N：T秒：… / 台词：…）→ 翻译成 H3 语法
+    const h3U = require('./h3UniversalPrompt');
+    const promptStr = String(prompt || '');
+    const looksUniversal =
+      /@\s*图\s*片\s*\d/.test(promptStr) ||
+      /(?:^|\n)\s*(?:分镜|镜头|镜号)\s*[0-9零一二三四五六七八九十]/.test(promptStr) ||
+      /[\u3010\[]Shot\s*\d/i.test(promptStr);
+    if (looksUniversal) {
+      const converted = h3U.toH3PromptJson(prompt, { refCount: refNames.length, refRoles: roles });
+      if (converted.ok) {
+        positivePrompt = converted.promptJson;
+        log.info('[ComfyUI视频] 全能文案已转换为 H3 语法', {
+          video_gen_id,
+          shots: converted.shots,
+          pictures: refNames.length,
+          summary: String(converted.summary || '').slice(0, 80),
+          warnings: converted.warnings.length ? converted.warnings.slice(0, 3) : undefined,
+        });
+      } else {
+        log.warn('[ComfyUI视频] 全能文案解析失败', { video_gen_id, error: converted.error });
+        return { error: converted.error || '全能文案解析失败' };
+      }
+    } else {
+      positivePrompt = buildH3ReferencePrompt(prompt, roles);
+    }
+    aspectParam = h3AspectRatioLabel(aspect_ratio);
+    const bindings = { ...(parsed.bindings || {}) };
+    if (targets.length > 0) bindings.reference_images = targets;
+    bindings.seconds = { node: pickId, input: 'seconds' };
+    bindings.aspect_ratio = { node: pickId, input: 'aspect_ratio' };
+    // 分辨率档位 → megapixels（1080p 约 2.07MP、720p 约 0.92MP、480p 约 0.41MP）
+    const mp = h3MegapixelsForResolution(resolution);
+    if (mp) {
+      bindings.megapixels = { node: pickId, input: 'megapixels' };
+      megapixelsParam = mp;
+    }
+    // H3 的 prompt 在参考节点上；确保 positive 指过去（原绑定可能指向别处）
+    bindings.positive = { node: pickId, input: 'prompt' };
+    effectiveParsed = { ...parsed, bindings };
+    log.info('[ComfyUI视频] H3 参考节点已接管', {
+      video_gen_id,
+      pick_node: pickId,
+      ref_slots: slots,
+      refs: refNames.length,
+      seconds: secondsParam,
+      aspect_ratio: aspectParam,
+    });
+  }
+
+  const built = workflowStore.buildPrompt(effectiveParsed, {
+    positive: positivePrompt,
+    width,
+    height,
+    seconds: secondsParam,
+    aspect_ratio: aspectParam,
+    megapixels: megapixelsParam,
+    duration: Number(duration) > 0 ? Math.round(Number(duration)) : undefined,
+    fps: Number(settings.fps) > 0 ? Number(settings.fps) : undefined,
+    seed: Number.isFinite(Number(seed)) && Number(seed) > 0 ? Number(seed) : Math.floor(Math.random() * 2147483647),
+    first_frame: firstFrame,
+    last_frame: lastFrame,
+    reference_images: refNames,
+  });
+  if (!built.ok) return { error: built.error };
+
+  try {
+    const submitted = await comfy.submitPrompt(config, built.prompt);
+    log.info('[ComfyUI视频] 已提交', {
+      video_gen_id,
+      model,
+      prompt_id: submitted.prompt_id,
+      size: `${width}x${height}`,
+      first_frame: !!firstFrame,
+      last_frame: !!lastFrame,
+      refs: refNames.length,
+      legacy_bindings: built.legacy,
+    });
+    return {
+      task_id: submitted.prompt_id,
+      status: 'processing',
+      engine: {
+        config_id: config.id == null ? null : Number(config.id),
+        key: 'comfyui',
+        prompt_id: submitted.prompt_id,
+      },
+    };
+  } catch (e) {
+    log.error('[ComfyUI视频] 提交失败', { video_gen_id, model, error: e.message, kind: e.kind });
+    return { error: e.message || 'ComfyUI 视频提交失败' };
+  }
+}
+
+async function pollComfyUIVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 300, intervalMs = 10000) {
+  const comfy = require('./comfyuiClient');
+  const workflowStore = require('./comfyuiWorkflow');
+  // 输出节点取自提交时使用的工作流（没有则自动扫描 outputs）
+  let outputNodes = null;
+  if (db) {
+    try {
+      const vrow = db.prepare('SELECT model FROM video_generations WHERE id = ?').get(Number(videoGenId));
+      if (vrow && vrow.model) {
+        const wfRow =
+          workflowStore.findWorkflowByName(db, vrow.model, 'video') ||
+          workflowStore.findWorkflowByName(db, vrow.model);
+        if (wfRow) outputNodes = workflowStore.parseJsonField(wfRow.output_nodes, null);
+      }
+    } catch (_) {}
+  }
+
+  let lastError = '';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let entry = null;
+    try {
+      entry = await comfy.getHistory(config, taskId);
+    } catch (e) {
+      lastError = e.message || String(e);
+      // 单次网络/网关抖动不立刻失败；实例长时间不可达最终会超时
+      if (attempt === 1 || attempt % 10 === 0) {
+        log.warn('[ComfyUI视频] 查询任务失败，继续重试', {
+          video_gen_id: videoGenId,
+          attempt,
+          error: e.message,
+          kind: e.kind,
+        });
+      }
+    }
+    if (entry) {
+      const state = comfy.completionStatus(entry);
+      if (state === 'success') {
+        const files = comfy.collectOutputFiles(entry, { kind: 'video', outputNodes });
+        if (files.length === 0) {
+          return { error: 'ComfyUI 执行完成但未找到视频产物（检查 SaveVideo / VHS_VideoCombine 节点）' };
+        }
+        const videoUrl = comfy.viewUrl(config, files[0]);
+        log.info('[ComfyUI视频] ✓ 完成', { video_gen_id: videoGenId, prompt_id: taskId, file: files[0].filename });
+        return { video_url: videoUrl };
+      }
+      if (state === 'error') {
+        return { error: comfy.executionErrorMessage(entry) || 'ComfyUI 执行失败' };
+      }
+    }
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(1000, intervalMs)));
+    }
+  }
+  return {
+    error: `ComfyUI 视频生成超时（${Math.round((maxAttempts * intervalMs) / 1000)}s）${lastError ? '：' + lastError : ''}`,
+  };
+}
 async function callVideoApi(db, log, opts) {
   const {
     prompt,
@@ -4182,6 +4524,15 @@ async function callVideoApi(db, log, opts) {
   }
   const provider = (config.provider || '').toLowerCase();
   let model = normalizeVolcModel(getModelFromConfig(config, preferredModel), config);
+  // ComfyUI：模型名 = 已注册的视频工作流名，不受 config.model 列表限制
+  const requestedModel = pickModelId(preferredModel);
+  if ((String(config.api_protocol || '').toLowerCase() === 'comfyui' || provider === 'comfyui' || provider === 'comfy') && requestedModel) {
+    const workflowStore = require('./comfyuiWorkflow');
+    const wf = workflowStore.findWorkflowByName(db, requestedModel, 'video') || workflowStore.findWorkflowByName(db, requestedModel);
+    // 不静默替换成配置里的第一个模型：没注册就明确报错（避免「选了 A 实际跑 B」）
+    if (!wf) return { error: `ComfyUI 视频工作流「${requestedModel}」未注册，请先在「AI 配置 → ComfyUI 工作流」中导入` };
+    model = requestedModel;
+  }
   if (isCheapSeedance2Provider(provider) || isWorkbenchOhmybbHost(config.base_url)) {
     const remapped = remapRetiredCheapSeedance2Model(model);
     if (remapped && remapped !== model) {
@@ -4194,6 +4545,9 @@ async function callVideoApi(db, log, opts) {
     }
   }
   const protocol = resolveVideoProtocol(config, model);
+  if (protocol === 'comfyui') {
+    return callComfyUIVideoApi(db, config, log, { ...opts, model });
+  }
   if (db && opts.drama_id && VIDEO_PROTOCOLS_SUPPORT_SD2_ASSET_SCHEME.has(protocol)) {
     opts = applySeedance2CertifiedAssetUrlsToVideoOpts(db, log, opts);
   }
@@ -4606,6 +4960,9 @@ async function callVideoApi(db, log, opts) {
 async function pollVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 300, intervalMs = 10000) {
   const provider = (config.provider || '').toLowerCase();
   const protocol = resolveVideoProtocol(config);
+  if (protocol === 'comfyui') {
+    return pollComfyUIVideoTask(db, log, videoGenId, taskId, config, maxAttempts, intervalMs);
+  }
   const isDashScope = protocol === 'dashscope';
   const isGemini = protocol === 'gemini';
   const isVidu = protocol === 'vidu';
@@ -5038,6 +5395,12 @@ async function pollVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 
 module.exports = {
   getDefaultVideoConfig,
   callVideoApi,
+  callComfyUIVideoApi,
+  pollComfyUIVideoTask,
+  computeComfyVideoSize,
+  buildH3ReferencePrompt,
+  h3AspectRatioLabel,
+  h3MegapixelsForResolution,
   pollVideoTask,
   buildVideoUrl,
   buildQueryUrl,

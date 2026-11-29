@@ -186,6 +186,7 @@ async function splitQuadGridToImages(db, log, originalRow, absLocalPath, storage
 async function buildQuadGridPrompt(db, log, cfg, storyboardId, model) {
   // 在函数内部 require，避免循环依赖
   const framePromptService = require('./framePromptService');
+const lookService = require('./characterLookService');
   const sb = framePromptService.loadStoryboard(db, storyboardId);
   if (!sb) return null;
   const scene = framePromptService.loadScene(db, sb.scene_id);
@@ -748,6 +749,13 @@ async function processImageGeneration(db, log, imageGenId) {
     });
 
     // ── Step 2: 解析参考图 ───────────────────────────────────────────
+    /** 本分镜所属剧集：用于挑选「本集造型」（character_looks）的参考图 */
+    const lookEpisodeId = (() => {
+      try {
+        if (row && row.storyboard_id) return lookService.episodeIdOfStoryboard(db, row.storyboard_id);
+      } catch (_) {}
+      return null;
+    })();
     let reference_image_urls = null;
     let reference_source = null;
     // 参考图映射说明：告诉图片AI每张参考图对应哪个角色/场景，防止模型模仿宫格布局
@@ -866,8 +874,13 @@ async function processImageGeneration(db, log, imageGenId) {
             const cid = typeof item === 'object' && item != null ? item.id : item;
             const c = db.prepare('SELECT image_url, local_path, name FROM characters WHERE id = ? AND deleted_at IS NULL').get(Number(cid));
             if (!c) continue;
-            // 优先使用 characters 表当前主图（image_url / local_path），只有当前字段为空才降级使用历史 quad_panel_1 面板
-            let charRef = c.local_path || c.image_url;
+            // 造型优先：本集命中的 character_looks 造型图 > 角色主图；都没有才降级用历史 quad_panel_1 面板
+            let charRef = null;
+            try {
+              const resolved = lookService.resolveImageForCharacterEpisode(db, Number(cid), lookEpisodeId);
+              if (resolved && resolved.source === 'look' && resolved.image) charRef = resolved.image;
+            } catch (_) {}
+            if (!charRef) charRef = c.local_path || c.image_url;
             let isPanel = false;
             if (!charRef) {
               const charPanel = db.prepare(
@@ -990,8 +1003,13 @@ async function processImageGeneration(db, log, imageGenId) {
               const dCharRow = db.prepare(
                 'SELECT image_url, local_path FROM characters WHERE id = ? AND deleted_at IS NULL'
               ).get(Number(dChar.id));
-              // 优先使用 characters 表当前主图（image_url / local_path），只有当前字段为空才降级使用历史 quad_panel_1 面板
-              let charRef = dCharRow?.local_path || dCharRow?.image_url;
+              // 造型优先（同第一处）：本集造型图 > 角色主图
+              let charRef = null;
+              try {
+                const resolved = lookService.resolveImageForCharacterEpisode(db, Number(dChar.id), lookEpisodeId);
+                if (resolved && resolved.source === 'look' && resolved.image) charRef = resolved.image;
+              } catch (_) {}
+              if (!charRef) charRef = dCharRow?.local_path || dCharRow?.image_url;
               let isPanel = false;
               if (!charRef) {
                 const charPanel = db.prepare(

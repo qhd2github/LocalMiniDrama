@@ -204,6 +204,27 @@ function formatClassicVideoNeighborBlock(label, row) {
   return `${label}:\n${lines.length ? lines.join('\n') : '(empty)'}`;
 }
 
+/** sharp 懒加载（缺原生模块时返回 null，由调用方决定兜底/报错） */
+function loadSharp() {
+  try {
+    return require('sharp');
+  } catch (_) {
+    return null;
+  }
+}
+
+/** 读本地图片像素（Windows 中文路径经 Buffer 读入，避免 libvips 路径问题） */
+async function readLocalImageSize(absPath) {
+  const sharp = loadSharp();
+  if (!sharp || !absPath || !fs.existsSync(absPath)) return { width: null, height: null };
+  try {
+    const info = await sharp(fs.readFileSync(absPath)).metadata();
+    return { width: info.width || null, height: info.height || null };
+  } catch (_) {
+    return { width: null, height: null };
+  }
+}
+
 /**
  * 分镜主图路径：storyboards.local_path 常与图生记录不同步（图在 image_generations），按存在性解析。
  * @returns {string|null} storage 相对路径
@@ -1040,22 +1061,88 @@ function routes(db, log) {
         const localPath = resolveStoryboardImageLocalPath(db, storageBase, id, row);
         if (!localPath) return response.badRequest(res, '分镜没有本地图片，无法超分');
         const srcFile = path.join(storageBase, localPath);
-        let sharp; try { sharp = require('sharp'); } catch (_) { sharp = null; }
-        if (!sharp) return response.badRequest(res, 'sharp 模块不可用，无法超分');
-        const info = await sharp(srcFile).metadata();
-        const scale = 2;
-        const newW = (info.width || 512) * scale;
-        const newH = (info.height || 512) * scale;
         const ext = path.extname(localPath) || '.jpg';
         const baseName = path.basename(localPath, ext);
         const dirName = path.dirname(localPath);
-        const newRelPath = path.join(dirName, baseName + '_2x' + ext).replace(/\\/g, '/');
-        const newFile = path.join(storageBase, newRelPath);
-        await sharp(srcFile).resize(newW, newH, { kernel: 'lanczos3' }).toFile(newFile);
         const now = new Date().toISOString();
+
+        // ① 优先 ComfyUI 超分工作流（kind=upscale）；不可用/失败时回退 sharp 2x
+        let engine = 'sharp';
+        let workflow = null;
+        let outBuffer = null;
+        let comfyW = null;
+        let comfyH = null;
+        let comfyError = '';
+        try {
+          const comfyUpscale = require('../services/comfyuiUpscaleService');
+          const up = await comfyUpscale.upscaleFileWithComfyUI(db, log, {
+            absPath: srcFile,
+            model: req.body?.model,
+            configId: req.body?.config_id,
+            timeoutMs: req.body?.timeout_ms,
+          });
+          if (up.ok) {
+            engine = 'comfyui';
+            workflow = up.workflow;
+            outBuffer = up.buffer;
+            comfyW = up.width || null;
+            comfyH = up.height || null;
+            log.info('storyboard upscale via comfyui', {
+              id,
+              workflow,
+              config_id: up.config?.id,
+              prompt_id: up.promptId,
+              bytes: up.buffer.length,
+              size: comfyW && comfyH ? `${comfyW}x${comfyH}` : null,
+              capped: !!up.capped,
+            });
+          } else {
+            comfyError = up.error || '';
+            log.warn('ComfyUI 超分不可用，回退 sharp', { id, kind: up.kind, error: comfyError });
+          }
+        } catch (e) {
+          comfyError = e.message || String(e);
+          log.warn('ComfyUI 超分异常，回退 sharp', { id, error: comfyError });
+        }
+
+        let newRelPath;
+        let newW = null;
+        let newH = null;
+        if (outBuffer) {
+          newRelPath = path.join(dirName, baseName + '_hd' + ext).replace(/\\/g, '/');
+          fs.writeFileSync(path.join(storageBase, newRelPath), outBuffer);
+          if (comfyW && comfyH) {
+            newW = comfyW;
+            newH = comfyH;
+          } else {
+            const size = await readLocalImageSize(path.join(storageBase, newRelPath));
+            newW = size.width;
+            newH = size.height;
+          }
+        } else {
+          const sharp = loadSharp();
+          if (!sharp) {
+            const reason = comfyError ? `超分失败：${comfyError}` : 'sharp 模块不可用';
+            return response.badRequest(res, reason);
+          }
+          const info = await sharp(srcFile).metadata();
+          const scale = 2;
+          newW = (info.width || 512) * scale;
+          newH = (info.height || 512) * scale;
+          newRelPath = path.join(dirName, baseName + '_2x' + ext).replace(/\\/g, '/');
+          await sharp(srcFile).resize(newW, newH, { kernel: 'lanczos3' }).toFile(path.join(storageBase, newRelPath));
+        }
+
         db.prepare('UPDATE storyboards SET local_path = ?, updated_at = ? WHERE id = ?').run(newRelPath, now, id);
-        log.info('storyboard upscale done', { id, newRelPath, newW, newH });
-        response.success(res, { local_path: newRelPath, width: newW, height: newH });
+        log.info('storyboard upscale done', { id, newRelPath, newW, newH, engine, workflow });
+        response.success(res, {
+          local_path: newRelPath,
+          width: newW,
+          height: newH,
+          engine,
+          workflow,
+          fallback_error: engine === 'sharp' ? comfyError || undefined : undefined,
+        });
       } catch (err) {
         log.error('storyboards upscale', { error: err.message });
         response.internalError(res, err.message);

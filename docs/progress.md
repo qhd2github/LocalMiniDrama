@@ -28,7 +28,7 @@
 | 前端 | http://localhost:3013（Vite，PID 2548） |
 | ComfyUI 实例 | `https://6006-cpod-1y7zir31ndq9-s1.pod.compshare.cn`（ComfyUI 0.46.3，RTX 4090，公网共享 pod，**临时实例**） |
 | 数据库 | `backend-node/data/drama_generator.db`（SQLite，迁移 01~27） |
-| 测试 | 后端 243 个 / 241 通过（见「测试说明」），前端 34/34 |
+| 测试 | 后端 297 个 / 293 通过（见「测试说明」），前端 46/46 |
 
 ---
 
@@ -133,6 +133,47 @@
 - `aiConfigService` 支持 `settings` 传对象（自动 JSON.stringify）；
 - 产物识别：`outputs[node].images` 里的 mp4 也识别为视频（H3 `ZealmanVideoOutput`）。
 
+### 10. P0 收尾（2026-11-28 第二轮）
+
+| 项 | 实现 |
+|---|---|
+| 工作流自动写入 AI 配置 | `services/comfyuiConfigSync.js`：导入 / 新建 / 改名后把工作流名追加进对应 ComfyUI 配置的模型列表（**只增不删**，保留原顺序与默认模型）；删除工作流时把该名称从列表移除；新增 `POST /comfyui/workflows/sync-models` 手动补同步 |
+| 模型下拉联动健康状态 | `frontweb/src/utils/modelHealth.js` + `useGenerationModel.modelHealth`：`missing`/`invalid` 的模型在下拉里**置灰**并标「（缺节点/模型）」「（不可用）」，悬停给出原因；未体检或非 ComfyUI 模型不受影响 |
+| 生成记录写实际模型 | 图片：`imageClient.callImageApi` 解析完 model 后回写 `image_generations.model`（仅当原值为空）；视频：`videoService` 新增 `persistResolvedVideoModel`，并把创建时的 `default_model → 模型列表第一个` 解析补全 |
+| `orphaned` 状态 | `services/orphanedGenerations.js`：启动时把遗留的 `pending/processing` 图片、以及**没有上游任务 ID** 的视频标为 `orphaned`（有 `provider_task_id` 的仍交给轮询恢复）；前端按「已中断」提示并直接用现有「重新生成」按钮 |
+
+### 11. 超分接入 ComfyUI（P1）
+
+`services/comfyuiUpscaleService.js`：`POST /storyboards/:id/upscale` 现在**优先走 ComfyUI upscale 工作流**，不可用/超时/失败时自动回退 sharp 2x，接口契约（`local_path / width / height`）不变。
+
+| 环节 | 行为 |
+|---|---|
+| 工作流选择 | 显式 `model` → 配置 `default_model`/模型列表 → 按名称语义打分（`放大/超分/seedvr` 加分，`洗图/转真人/文生图/全景` 减分）| 
+| 健康过滤 | `missing` / `invalid` 直接跳过（本机实测：M01-SUPIR 缺模型被跳过，选到 M02-SeedVR2）|
+| 配置解析 | 优先 `service_type=upscale` 的 ComfyUI 配置，其次 `image`；并用工作流体检记录的 `config_id` 匹配实例 |
+| 图片注入 | 只依赖 `reference_images` / `image` 绑定（上传源图 → 注入 LoadImage），不需要提示词 |
+| 产物尺寸 | 默认按长边 **2560** 钳制（`settings.upscale_max_side` 可改，≤0 关闭），避免 6144px / 18MB 拖慢视频链路 |
+| 超时 | 上传 15s 快速失败、整体 5 分钟（`body.timeout_ms` 可调）→ 超时回退 sharp，不让用户干等 |
+
+**实测**：`M02-放大-SeedVR2-TTP高清放大`，1280×720 → **6144×3472（4.8x）48s / 18MB**；钳制到 2560 长边后 **2560×1447 / 4.3MB**、耗时 ~46s。
+
+### 12. ComfyUI 队列 / 进度（P1）
+
+`services/comfyuiProgress.js`：图片与视频的 ComfyUI 轮询现在会读 `/queue`，把长任务状态写进 `async_tasks`：
+
+| 队列状态 | 写入的 message | 进度 |
+|---|---|---|
+| 在 `queue_pending` 里 | `ComfyUI 排队中（前面 N 个任务）` | 5~15% |
+| 在 `queue_running` 里 | `ComfyUI 执行中（已 45秒 / 2分5秒）` | 20% → 90%（按耗时爬坡）|
+| 查不到 / 实例抖动 | `ComfyUI 生成中（已 xx秒）` | 5% → 90% |
+
+- 同一个任务最多每 5s 查一次 `/queue`（节流），不会把实例打爆；
+- 前端 `generationTaskStore` 把 `task.message/progress` 同步到任务条目，左下角「进行中」面板会显示如 `第1集 分镜视频 #2 · ComfyUI 执行中（已 3分12秒）`，并在下方渲染**绿色进度条 + 百分比**（无百分比时显示流动条）；
+- 分镜视频生成中的占位区也会显示同样的绿色进度条、百分比与进度文案；
+- 任务结束后清掉节流记录（`forgetComfyProgress`）。
+
+**实测**：`juggernaut-xl-t2i` 文生图（768×768，16.6s）→ 面板依次出现 `执行中（已 0秒）@20%` → `6秒 @21%` → `11秒 @22%`。
+
 ---
 
 ## 三、当前配置状态
@@ -140,8 +181,8 @@
 | 服务类型 | 厂商/协议 | 模型数 | 默认模型 | settings |
 |---|---|---|---|---|
 | text | deepseek / openai | 2 | `deepseek-v4-flash` | `{"deepseek_thinking":"disabled"}` |
-| image | comfyui / comfyui | 8 | `juggernaut-xl-t2i` | `{"max_side":1536,"request_timeout_ms":600000,"max_reference_images":4}` |
-| video | comfyui / comfyui | 7 | `U01-minimax_h3多图参考生视频加速版` | `{"fps":16,"default_short_side":480,"max_side":1920}` |
+| image | comfyui / comfyui | 8 → **35**（P0 同步后） | `juggernaut-xl-t2i` | `{"max_side":1536,"request_timeout_ms":600000,"max_reference_images":4}` |
+| video | comfyui / comfyui | 7 → **45**（P0 同步后） | `U01-minimax_h3多图参考生视频加速版` | `{"fps":16,"default_short_side":480,"max_side":1920}` |
 
 **图片模型列表**：`juggernaut-xl-t2i / guofeng / scene / prop / flux2-klein-ref / flux2-klein-ref-169 / T01-Krea2… / T04-Krea2-int8-…`
 
@@ -168,14 +209,20 @@
 - `services/comfyuiClient.js`（协议/上传/提交/轮询/产物）
 - `services/comfyuiWorkflow.js`（工作流 CRUD、绑定注入、预检）
 - `services/comfyuiImportService.js`（UI→API 转换、子图内联、健康检查、批量导入）
+- `services/comfyuiConfigSync.js`（工作流 ↔ AI 配置模型列表同步，P0）
+- `services/orphanedGenerations.js`（重启后遗留任务标记 orphaned，P0）
+- `services/comfyuiUpscaleService.js`（超分工作流选择 + 执行 + 产物钳制，P1）
+- `services/comfyuiProgress.js`（ComfyUI 队列位次 / 长任务进度上报，P1）
 - `services/h3UniversalPrompt.js`（全能文案 → H3 JSON）
 - `utils/imageSizing.js`（长边/短边 → 像素）
 - `routes/comfyui.js`
-- 测试：`comfyui-workflow` / `comfyui-client` / `comfyui-image-protocol` / `comfyui-ui-to-api` / `comfyui-video-protocol` / `h3UniversalPrompt`
+- 测试：`comfyui-workflow` / `comfyui-client` / `comfyui-image-protocol` / `comfyui-ui-to-api` / `comfyui-video-protocol` / `comfyuiConfigSync` / `comfyuiModelSyncRoutes` / `comfyuiUpscaleService` / `comfyuiProgress` / `storyboardUpscaleRoute` / `orphanedGenerations` / `h3UniversalPrompt`
 
 **前端新增**
 
 - `api/comfyui.js`、`components/ComfyWorkflowManager.vue`、`composables/filmCreate/useGenerationModel.js`
+- `utils/modelHealth.js`（模型健康 → 下拉置灰/标注，P0）+ `test/modelHealth.test.js`
+- `utils/pipelineSkip.js`（一键全流程跳过分镜图的影响分析）+ `test/pipelineSkip.test.js`
 
 **主要修改**：`imageClient`、`imageService`、`videoClient`、`videoService`、`sceneService`、`propImageGenerationService`、`characterLibraryService`、`aiConfigService`、`routes/{aiConfig,characters,scenes,prop,index}`、`db/migrate.js`、`FilmCreate.vue`、`AIConfigContent.vue`、`useCharacters/useScenes/useProps`、`videoOmniSupport`、`stores/film.js`
 
@@ -195,6 +242,7 @@
 | 视频：`U01` H3 参考生视频 15s/480p | 1440×2560，~5 分钟 |
 | 视频：`U01` H3 1080p/5s（修复后） | **1920×1080**，megapixels=2.0，源 1920×1088→缩放，~6.5 分钟 |
 | 全能文案 → H3 | `[Shot 1] At 00:00.000`…、`<Picture 1/2>`、`<d>[Chinese]`，`@图片3/4` 超量被拦 |
+| 超分：`M02-放大-SeedVR2` | 1280×720 → 6144×3472（4.8x）/ 48s / 18MB；钳制到 2560 长边后 4.3MB |
 
 ---
 
@@ -207,7 +255,7 @@
 5. **1080p 很慢**：H3 2.0MP 5 秒片约 6.5 分钟；15 秒片约 15~20 分钟。
 6. **图片无 resolution 时会上采样**：API 直接调用未带 `resolution` 时，仍按画幅高像素表归一化（2560×1440）。
 7. **@图片N 只对 H3 有翻译**：Wan/LTX 只做数量校验，不做标签→参考图重排。
-8. **尚无 WS 进度 / orphaned 状态**：长任务只有 pending/processing；实例失联要等超时。
+8. **尚无 WS 进度（已部分缓解）**：长任务现在会通过 `/queue` 显示排队位次与已耗时，但仍无节点级百分比；实例失联要等超时（重启遗留的任务会被标为 `orphaned`）。
 9. **共享实例安全**：公网 URL 无鉴权；`config.yaml` 仍 `insecure_tls: true`；AI Key 明文入库。
 10. **子图转换覆盖不全**：81/120 成功，剩余多为静音/bypass 组合、自定义必填项（`ComfyMathExpression.values` 等）。
 11. **音频工作流不支持**：`KINDS` 无 `audio`，10 个 `N声音类` 被跳过。
@@ -216,17 +264,18 @@
 
 ## 七、待办（建议顺序）
 
-**P0（半天内）**
+**已完成（P0，2026-11-28）**
 
-- [ ] 导入工作流后**自动写入** AI 配置的模型列表（现在新工作流在下拉里看不到）
-- [ ] 模型下拉**联动健康状态**（缺节点/模型的置灰并标注）
-- [ ] 生成记录写入「实际解析出的模型」（现在可能为 null）
-- [ ] `orphaned` 状态 + 一键「重新生成」
+- [x] 导入/新建/改名工作流后**自动写入** AI 配置模型列表（删除时自动移除），并提供 `POST /comfyui/workflows/sync-models` 手动补同步
+- [x] 模型下拉**联动健康状态**（缺节点/模型、非法工作流置灰并标注原因）
+- [x] 生成记录写入「实际解析出的模型」（图片回填 + 视频创建/执行时解析）
+- [x] `orphaned` 状态：重启后遗留的图片任务、无上游任务 ID 的视频任务 → 标 `orphaned`，前端提示「已中断」并复用「重新生成」
+- [x] 分镜图不再当作流程必选项：左侧步骤导航去掉「分镜图」；「一键全流程」新增「跳过分镜图」开关（跳过第 8 步 + 两次确认倒计时，并在启动时提示哪些镜头因缺首帧图而不会生成视频）
+- [x] 超分接入 ComfyUI（`M02-SeedVR2` 实测通过）：保留 `/upscale` 契约、sharp 兜底、产物长边钳制
+- [x] ComfyUI 队列/进度：`/queue` 判断排队位次与执行耗时，写入 `async_tasks` 并显示在「进行中」任务面板
 
 **P1（1~2 天）**
 
-- [ ] 超分接入 ComfyUI（`M02-SeedVR2` 可用；`M01-SUPIR` 缺模型），保留 `/upscale` 契约、sharp 兜底
-- [ ] ComfyUI 队列/进度（先 `/queue` 排队数，WS 可选）
 - [ ] `G06` 首尾帧端到端实测
 - [ ] 图片归一化尊重 `max_side`（避免无 resolution 时上采样到 2560）
 
@@ -255,6 +304,7 @@ cd frontweb && node --test test/*.test.js
 # 工作流
 curl -s "http://127.0.0.1:5679/api/v1/comfyui/workflows?kind=image"
 curl -s -X POST http://127.0.0.1:5679/api/v1/comfyui/workflows/import-instance -d '{"overwrite":true}' -H 'Content-Type: application/json'
+curl -s -X POST http://127.0.0.1:5679/api/v1/comfyui/workflows/sync-models -H 'Content-Type: application/json' -d '{}'
 curl -s -X POST http://127.0.0.1:5679/api/v1/comfyui/workflows/health -H 'Content-Type: application/json' -d '{}'
 curl -s -X POST http://127.0.0.1:5679/api/v1/comfyui/workflows/<id>/preflight -H 'Content-Type: application/json' -d '{}'
 
@@ -264,7 +314,7 @@ curl -s -X POST http://127.0.0.1:5679/api/v1/videos/<id>/resume-poll -H 'Content
 
 **测试说明**
 
-- 后端 243 个用例：241 通过；
+- 后端 297 个用例：293 通过（新增 36 个：`comfyuiConfigSync` 7、`comfyuiModelSyncRoutes` 5、`comfyuiUpscaleService` 22、`comfyuiProgress` 11、`storyboardUpscaleRoute` 3、`orphanedGenerations` 6），前端 46 个全通过（新增 `modelHealth` 6 个、`pipelineSkip` 6 个）；
 - 失败 2 个均为**环境相关**，非功能缺陷：
   1. `agent-approval-scope`：Windows 临时目录 `EPERM`（libsql 句柄未释放）；
   2. `videoClientAsyncLocalImage`：用例硬编码 `127.0.0.1:5679`，后端在跑时会拿到 SPA 页面 → **停掉后端再跑即通过**。

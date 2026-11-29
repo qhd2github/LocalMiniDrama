@@ -397,6 +397,17 @@ async function generateText(db, log, serviceType, userPrompt, systemPrompt, opti
     // 兜底：如果前端传了 undefined，且没找到默认，尝试重新找一下（可能 serviceType 传值问题，或者数据库问题）
     config = getDefaultConfig(db, 'text');
   }
+  if (!config && preferredModel !== undefined) {
+    // 传了模型名但该名字不属于任何 text 配置（常见：把图片/视频模型名透传进来了）→ 退回默认文本模型
+    config = getDefaultConfig(db, serviceType) || getDefaultConfig(db, 'text');
+    if (config && log && typeof log.warn === 'function') {
+      log.warn('AI generateText: 传入的模型不是文本模型，已退回默认文本配置', {
+        requested_model: preferredModel,
+        service_type: serviceType,
+        config_id: config.id,
+      });
+    }
+  }
   if (!config) {
     throw new Error(`未配置文本模型，请在「AI 配置」中添加 ${serviceType} 类型 且已启用的配置`);
   }

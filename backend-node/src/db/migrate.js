@@ -517,6 +517,23 @@ function ensureAllColumns(database) {
     )`);
   } catch (_) {}
 
+  // --- character_looks（同一角色的多套造型：按剧集切换服装） ---
+  try {
+    database.exec(`CREATE TABLE IF NOT EXISTS character_looks (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id INTEGER NOT NULL,
+      episode_id   INTEGER,
+      name         TEXT NOT NULL DEFAULT '',
+      costume_text TEXT NOT NULL DEFAULT '',
+      image_url    TEXT,
+      is_default   INTEGER NOT NULL DEFAULT 0,
+      created_at   TEXT NOT NULL DEFAULT '',
+      updated_at   TEXT NOT NULL DEFAULT '',
+      deleted_at   TEXT
+    )`);
+    database.exec('CREATE INDEX IF NOT EXISTS idx_character_looks_char ON character_looks (character_id, episode_id)');
+  } catch (_) {}
+
   // --- comfy_workflows（ComfyUI 工作流模板 + 健康状态） ---
   try {
     database.exec(`CREATE TABLE IF NOT EXISTS comfy_workflows (

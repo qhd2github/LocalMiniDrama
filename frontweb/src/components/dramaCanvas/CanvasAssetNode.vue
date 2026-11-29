@@ -81,6 +81,7 @@ const statusChip = computed(() => {
   const s = entityStatus.value
   if (s === 'processing') return { key: 'processing', label: '生成中' }
   if (s === 'failed') return { key: 'failed', label: '失败' }
+  if (s === 'orphaned') return { key: 'failed', label: '已中断' }
   if (thumbUrl.value) return { key: 'ready', label: '有图' }
   return null
 })

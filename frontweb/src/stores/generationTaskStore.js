@@ -94,8 +94,20 @@ export const useGenerationTaskStore = defineStore('generationTask', () => {
     tasks.value = next
   }
 
-  function _findKeysByTaskId(taskId) {
-    if (!taskId) return []
+  /**
+   * 把后端任务进度文案同步到本地任务条目（任务面板展示）
+   * 例如 ComfyUI 长任务会写「ComfyUI 排队中（前面 3 个任务）」/「ComfyUI 执行中（已 45s）」
+   */
+  function syncTaskMessage(key, remote) {
+    const existing = tasks.value.get(key)
+    if (!existing) return
+    const message = String((remote && remote.message) || '').trim()
+    const progress = typeof (remote && remote.progress) === 'number' ? remote.progress : existing.progress
+    if (existing.message === message && existing.progress === progress) return
+    _setTask(key, { ...existing, message, progress })
+  }
+
+  function _findKeysByTaskId(taskId) {    if (!taskId) return []
     return [...tasks.value.entries()]
       .filter(([, t]) => t.taskId === taskId)
       .map(([k]) => k)
@@ -276,6 +288,8 @@ export const useGenerationTaskStore = defineStore('generationTask', () => {
         attempts++
         try {
           const t = await taskAPI.get(taskId)
+          // 后端写入的实时进度文案（如 ComfyUI 排队中/执行中）→ 任务面板可见
+          if (t && t.message) syncTaskMessage(key, t)
           if (isOrphanedProcessingTask(t)) {
             const errMsg = ORPHAN_TASK_MSG
             markFailed(key, errMsg)
@@ -642,6 +656,7 @@ export const useGenerationTaskStore = defineStore('generationTask', () => {
     markRunning,
     markDone,
     markFailed,
+    syncTaskMessage,
     isRunning,
     getRunningForEpisode,
     getAllRunningTasks,

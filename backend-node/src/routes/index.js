@@ -161,6 +161,14 @@ function setupRouter(cfg, db, log) {
   r.delete('/prop-library/:id', propLibrary.delete);
 
   // ---------- characters ----------
+  // 角色造型（character_looks）—— 必须注册在 /characters/:id 之前，避免被 :id 吃掉
+  r.get('/characters/looks/batch', characters.looksBatch);
+  r.put('/characters/looks/:lookId', characters.updateLook);
+  r.delete('/characters/looks/:lookId', characters.deleteLook);
+  r.post('/characters/:id/looks/:lookId/generate-image', characters.generateLookImage);
+  r.post('/characters/looks/:lookId/crop-front-panel', characters.cropLookFrontPanel);
+  r.get('/characters/:id/looks', characters.listLooks);
+  r.post('/characters/:id/looks', characters.createLook);
   r.get('/characters/:id', characters.getOne);
   r.put('/characters/:id', characters.update);
   r.delete('/characters/:id', characters.delete);
@@ -239,6 +247,7 @@ function setupRouter(cfg, db, log) {
   r.post('/scenes/:scene_id/extract-from-image', scenes.extractFromImage);
 
   // ---------- images ----------
+  r.get('/images/estimate', images.estimate);
   r.get('/images', images.list);
   r.post('/images', images.create);
   r.get('/images/episode/:episode_id/backgrounds', images.episodeBackgrounds);
@@ -329,6 +338,7 @@ function setupRouter(cfg, db, log) {
   r.post('/comfyui/workflows/:id/dry-run', comfyui.dryRun);
   r.post('/comfyui/workflows/:id/test', comfyui.testRun);
   r.post('/comfyui/workflows/import-instance', comfyui.importInstance);
+  r.post('/comfyui/workflows/sync-models', comfyui.syncModels);
   r.post('/comfyui/workflows/health', comfyui.checkHealth);
   r.get('/comfyui/instances/system-stats', comfyui.systemStats);
   r.get('/comfyui/instances/queue', comfyui.queue);

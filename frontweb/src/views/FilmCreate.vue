@@ -140,9 +140,17 @@
               class="atp-item"
             >
               <span class="atp-item-dot" />
-              <el-tooltip :content="item.label" placement="right" :show-after="300" :enterable="false">
-                <span class="atp-item-label">{{ item.label }}</span>
-              </el-tooltip>
+              <div class="atp-item-main">
+                <el-tooltip :content="item.detail ? item.label + ' · ' + item.detail : item.label" placement="right" :show-after="300" :enterable="false">
+                  <span class="atp-item-label">{{ item.label }}<span v-if="item.detail" class="atp-item-detail"> · {{ item.detail }}</span></span>
+                </el-tooltip>
+                <div v-if="item.progress != null" class="atp-progress">
+                  <div class="atp-progress-track" :class="{ 'is-indeterminate': !item.progress }">
+                    <div class="atp-progress-fill" :style="item.progress ? { width: item.progress + '%' } : null" />
+                  </div>
+                  <span class="atp-progress-pct">{{ item.progress ? item.progress + '%' : '' }}</span>
+                </div>
+              </div>
               <button
                 type="button"
                 class="atp-item-close"
@@ -155,7 +163,7 @@
             </div>
             <el-tooltip
               v-if="allActiveTaskItems.length > 8"
-              :content="allActiveTaskItems.slice(8).map((t) => t.label).join('\n')"
+              :content="allActiveTaskItems.slice(8).map((t) => (t.detail ? t.label + ' · ' + t.detail : t.label)).join('\n')"
               placement="right"
               :show-after="200"
             >
@@ -383,6 +391,12 @@
             :options="generationStyleOptions"
             @change="() => saveProjectSettings(true)"
           />
+          <el-tooltip
+            placement="top"
+            content="分镜图不是必经步骤：勾选后跳过流水线第 8 步与两次确认倒计时。全能模式不受影响；经典模式下没有首帧图的镜头不会生成视频"
+          >
+            <el-checkbox v-model="pipelineSkipSbImage" size="small" :disabled="pipelineRunning" style="margin-right: 8px">跳过分镜图</el-checkbox>
+          </el-tooltip>
           <el-button
             type="primary"
             :loading="pipelineRunning && !pipelinePaused"
@@ -469,17 +483,18 @@
                   size="small"
                   :placeholder="defaultImageModel ? '默认：' + defaultImageModel : '角色图模型（AI 配置默认）'"
                   class="area-model-select"
-                  :title="defaultImageModel ? '默认模型：' + defaultImageModel : ''"
+                  :title="modelHealthHint(characterImageModel || defaultImageModel) || (defaultImageModel ? '默认模型：' + defaultImageModel : '')"
                 >
                   <el-option
                     v-for="m in imageModelOptions"
                     :key="m"
-                    :label="m === defaultImageModel ? m + '（默认）' : m"
+                    :label="modelLabelFor(m, m === defaultImageModel)"
                     :value="m"
+                    :disabled="isModelUnhealthy(m)"
                   />
                 </el-select>
                 <el-select v-model="characterImageResolution" size="small" class="area-res-select">
-                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="imageResolutionLabel(characterImageModel || defaultImageModel, o)" :value="o.value" />
                 </el-select>
               </div>
               <div class="asset-list asset-list-two">
@@ -496,7 +511,7 @@
                     </div>
                     <div class="asset-desc-full">{{ char.appearance || char.description || '暂无描述' }}</div>
                     <div class="asset-btns">
-                      <el-button size="small" @click="editCharacter(char)">编辑</el-button>
+                      <el-button size="small" @click="onOpenEditCharacter(char)">编辑</el-button>
                       <el-button size="small" :loading="addingCharToLibraryId === char.id" :disabled="!hasAssetImage(char)" @click="onAddCharacterToLibrary(char)">
                         加入本剧库
                       </el-button>
@@ -635,17 +650,18 @@
                   size="small"
                   :placeholder="defaultImageModel ? '默认：' + defaultImageModel : '道具图模型（AI 配置默认）'"
                   class="area-model-select"
-                  :title="defaultImageModel ? '默认模型：' + defaultImageModel : ''"
+                  :title="modelHealthHint(propImageModel || defaultImageModel) || (defaultImageModel ? '默认模型：' + defaultImageModel : '')"
                 >
                   <el-option
                     v-for="m in imageModelOptions"
                     :key="m"
-                    :label="m === defaultImageModel ? m + '（默认）' : m"
+                    :label="modelLabelFor(m, m === defaultImageModel)"
                     :value="m"
+                    :disabled="isModelUnhealthy(m)"
                   />
                 </el-select>
                 <el-select v-model="propImageResolution" size="small" class="area-res-select">
-                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="imageResolutionLabel(propImageModel || defaultImageModel, o)" :value="o.value" />
                 </el-select>
               </div>
               <div class="prop-gen-mode" style="margin: 8px 0; font-size: 13px;">
@@ -755,17 +771,18 @@
                   size="small"
                   :placeholder="defaultImageModel ? '默认：' + defaultImageModel : '场景图模型（AI 配置默认）'"
                   class="area-model-select"
-                  :title="defaultImageModel ? '默认模型：' + defaultImageModel : ''"
+                  :title="modelHealthHint(sceneImageModel || defaultImageModel) || (defaultImageModel ? '默认模型：' + defaultImageModel : '')"
                 >
                   <el-option
                     v-for="m in imageModelOptions"
                     :key="m"
-                    :label="m === defaultImageModel ? m + '（默认）' : m"
+                    :label="modelLabelFor(m, m === defaultImageModel)"
                     :value="m"
+                    :disabled="isModelUnhealthy(m)"
                   />
                 </el-select>
                 <el-select v-model="sceneImageResolution" size="small" class="area-res-select">
-                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                  <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="imageResolutionLabel(sceneImageModel || defaultImageModel, o)" :value="o.value" />
                 </el-select>
               </div>
               <div class="scene-gen-mode" style="margin: 8px 0; font-size: 13px;">
@@ -872,18 +889,24 @@
               filterable
               size="small"
               :placeholder="defaultStoryboardImageModel ? '默认：' + defaultStoryboardImageModel : '默认'"
-              :title="defaultStoryboardImageModel ? '默认模型：' + defaultStoryboardImageModel : ''"
+              :title="modelHealthHint(storyboardImageModel || defaultStoryboardImageModel) || (defaultStoryboardImageModel ? '默认模型：' + defaultStoryboardImageModel : '')"
               style="width: 220px"
             >
               <el-option
                 v-for="m in storyboardImageModelOptions"
                 :key="m"
-                :label="m === defaultStoryboardImageModel ? m + '（默认）' : m"
+                :label="modelLabelFor(m, m === defaultStoryboardImageModel)"
                 :value="m"
+                :disabled="isModelUnhealthy(m)"
               />
             </el-select>
-            <el-select v-model="storyboardImageResolution" size="small" style="width: 130px; margin-left: 6px">
-              <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            <el-select
+              v-model="storyboardImageResolution"
+              size="small"
+              style="width: 165px; margin-left: 6px"
+              title="预估为本机历史实测中位数（同模型同尺寸；无样本时按像素比缩放），首次加载模型会明显更久"
+            >
+              <el-option v-for="o in IMAGE_RESOLUTION_OPTIONS" :key="o.value" :label="imageResolutionLabel(storyboardImageModel || defaultStoryboardImageModel, o)" :value="o.value" />
             </el-select>
           </label>
           <span class="sb-config-divider">｜</span>
@@ -895,18 +918,24 @@
               filterable
               size="small"
               :placeholder="defaultVideoModel ? '默认：' + defaultVideoModel : '默认'"
-              :title="defaultVideoModel ? '默认模型：' + defaultVideoModel : ''"
+              :title="modelHealthHint(storyboardVideoModel || defaultVideoModel) || (defaultVideoModel ? '默认模型：' + defaultVideoModel : '')"
               style="width: 200px"
             >
               <el-option
                 v-for="m in videoModelOptions"
                 :key="m"
-                :label="m === defaultVideoModel ? m + '（默认）' : m"
+                :label="modelLabelFor(m, m === defaultVideoModel)"
                 :value="m"
+                :disabled="isModelUnhealthy(m)"
               />
             </el-select>
-            <el-select v-model="storyboardVideoResolution" size="small" style="width: 110px; margin-left: 6px">
-              <el-option v-for="o in VIDEO_RESOLUTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            <el-select
+              v-model="storyboardVideoResolution"
+              size="small"
+              style="width: 170px; margin-left: 6px"
+              :title="videoEtaHint"
+            >
+              <el-option v-for="o in VIDEO_RESOLUTION_OPTIONS" :key="o.value" :label="videoResolutionLabel(o, 15, videoEtaModel)" :value="o.value" />
             </el-select>
           </label>
           <span class="sb-config-divider">｜</span>
@@ -1535,7 +1564,7 @@
                 <template v-else>
                 <el-button size="small" :loading="generatingSbImageIds.has(sb.id)" @click="onGenerateSbImage(sb)">重新生成</el-button>
                 <el-button size="small" :loading="uploadingSbImageId === sb.id" @click="onUploadSbImageClick(sb)">上传</el-button>
-                <el-tooltip content="高清放大（2x超分辨率）" placement="top">
+                <el-tooltip content="高清放大（2x超分辨率）：优先走 ComfyUI 超分工作流，失败自动回退本地 sharp" placement="top">
                   <el-button
                     size="small"
                     :loading="upscalingSbIds.has(sb.id)"
@@ -1588,6 +1617,15 @@
                   <el-icon class="is-loading"><Loading /></el-icon>
                   正在生成视频...
                 </span>
+                <div v-if="isSbVideoGenerating(sb.id) && sbVideoHasProgress(sb)" class="sb-gen-progress">
+                  <div class="sb-gen-progress-track" :class="{ 'is-indeterminate': !sbVideoProgress(sb) }">
+                    <div class="sb-gen-progress-fill" :style="sbVideoProgress(sb) ? { width: sbVideoProgress(sb) + '%' } : null" />
+                  </div>
+                  <span class="sb-gen-progress-pct">{{ sbVideoProgress(sb) ? sbVideoProgress(sb) + '%' : '' }}</span>
+                </div>
+                <div v-if="isSbVideoGenerating(sb.id) && sbVideoProgressMessage(sb)" class="sb-gen-progress-msg">
+                  {{ sbVideoProgressMessage(sb) }}
+                </div>
                 <template v-else>
                   <div v-if="getSbVideoError(sb.id)" class="sb-video-error">
                     <span>{{ getSbVideoError(sb.id) }}</span>
@@ -1736,7 +1774,7 @@
           合成视频
         </el-button>
         <div v-if="videoStatus === 'generating'" class="video-progress">
-          <el-progress :percentage="videoProgress" :status="videoProgress >= 100 ? 'success' : undefined" />
+          <el-progress :percentage="videoProgress" color="#22c55e" :status="videoProgress >= 100 ? 'success' : undefined" :stroke-width="10" />
           <p>视频生成中...</p>
         </div>
         <div v-if="videoStatus === 'done'" class="video-done">
@@ -1851,7 +1889,7 @@
           </template>
           <div style="width:100%">
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-              <span style="font-size:12px;color:#909399">AI 润色后的最终提示词，生成四视图图片时直接使用；可手动修改</span>
+              <span style="font-size:12px;color:#909399">AI 润色后的角色分区描述（画风 / 版式 / 性别锁定 / 负面词由系统自动拼接）；可手动修改</span>
               <el-button
                 size="small"
                 :loading="editCharacterPromptGenerating"
@@ -1894,19 +1932,60 @@
             <div v-else style="font-size:12px;color:#c0c4cc;padding:4px 0">暂无锚点，点击「提炼视觉锚点」自动提炼</div>
           </div>
         </el-form-item>
-        <!-- P1-3: 多阶段造型（stages） -->
-        <el-form-item v-if="editCharacterForm.id" label="多阶段造型">
+        <!-- P1-3: 角色造型（character_looks）——同一角色按剧集切换服装 -->
+        <el-form-item v-if="editCharacterForm.id" label="角色造型">
           <div style="width:100%">
-            <div style="font-size:12px;color:#909399;margin-bottom:6px">
-              不同集次的角色造型变化，格式：JSON 数组 [{"episode_range":[1,3],"appearance":"..."}]
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+              <span style="font-size:12px;color:#909399;">
+                同一角色在不同集数/时期的造型变化：脸部身份由「视觉锚点」锁定，服装·妆造·体型（如怀孕、受伤、年龄变化）由造型决定。
+                造型图会作为分镜/视频参考图，造型描述会拼进提示词。
+              </span>
+              <el-button size="small" :loading="characterLooksLoading" @click="addCharacterLook">＋ 新增造型</el-button>
             </div>
-            <el-input
-              v-model="editCharacterForm.stages"
-              type="textarea"
-              :rows="4"
-              placeholder='例：[{"episode_range":[1,5],"appearance":"白衣少年"},{"episode_range":[6,10],"appearance":"黑衣武者"}]'
-              style="font-size:12px;font-family:monospace"
-            />
+            <div v-if="!characterLooks.length" style="font-size:12px;color:#c0c4cc;padding:4px 0">
+              暂无造型，全部集数共用角色主图与外貌描述
+            </div>
+            <div v-for="look in characterLooks" :key="look.id" class="char-look-row">
+              <div
+                class="char-look-thumb"
+                :class="{ 'is-clickable': !!look.image_url }"
+                :title="look.image_url ? '点击查看大图' : ''"
+                @click="look.image_url && openImagePreview(lookImageUrl(look.image_url), look)"
+              >
+                <img v-if="look.image_url" :src="lookImageUrl(look.image_url)" alt="" />
+                <span v-else class="char-look-thumb-empty">无图</span>
+              </div>
+              <div class="char-look-main">
+                <div class="char-look-line">
+                  <el-input v-model="look.name" size="small" placeholder="造型名称，如「第3集-红色礼服」" style="max-width:220px" />
+                  <el-select v-model="look.episode_id" size="small" clearable placeholder="全剧默认" style="width:150px" @change="saveCharacterLook(look)">
+                    <el-option v-for="ep in (store.drama?.episodes || [])" :key="ep.id" :label="`第${ep.episode_number}集`" :value="ep.id" />
+                  </el-select>
+                  <el-checkbox :model-value="look.is_default" @change="(v) => setCharacterLookDefault(look, v)">本集默认</el-checkbox>
+                </div>
+                <el-input
+                  v-model="look.costume_text"
+                  size="small"
+                  type="textarea"
+                  :autosize="{ minRows: 1, maxRows: 3 }"
+                  placeholder="造型描述：服装/妆造/体型变化，如「深炭灰西装 + 浅灰衬衫，长发挽起」或「孕晚期，腹部明显隆起，宽松针织裙」"
+                  style="margin-top:4px"
+                />
+              </div>
+              <div class="char-look-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :loading="generatingLookImageId === look.id"
+                  title="用 D19 一致性换装工作流生成全身造型图（锁脸 + 全身，约 10~20 秒）"
+                  @click="generateLookImage(look)"
+                >AI 生成图</el-button>
+                <el-button size="small" @click="useCharacterImageAsLook(look)" :disabled="!editCharacterForm.image_url && !editCharacterForm.local_path">用角色主图</el-button>
+                <el-button size="small" type="primary" :loading="characterLookSavingId === look.id" @click="saveCharacterLook(look)">保存</el-button>
+                <el-button size="small" type="danger" text @click="deleteCharacterLook(look)">删除</el-button>
+              </div>
+            </div>
           </div>
         </el-form-item>
       </el-form>
@@ -2735,7 +2814,6 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, reactive, nextTick } from 'vue'
 import { useAgentContext } from '@/stores/agentContext'
 import { useRoute, useRouter } from 'vue-router'
-import { storeToRefs } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Setting, Plus, Minus, Sunny, Moon, MagicStick, Upload, Delete, Check, Loading, WarningFilled, User, Box, Picture, Film, VideoCamera, Document, InfoFilled, Refresh, ZoomIn, QuestionFilled, DocumentAdd, Expand, Fold, VideoPlay, Grid, Close } from '@element-plus/icons-vue'
 import { useTheme } from '@/composables/useTheme'
@@ -2760,6 +2838,13 @@ import { generationSettingsAPI } from '@/api/prompts'
 import { parseScriptIntoEpisodes, episodesListToPlainScript } from '@/utils/scriptEpisodes'
 import { canUseUniversalOmniVideoApi, checkUniversalRefCount } from '@/utils/videoOmniSupport'
 import {
+  analyzeSkipStoryboardImage,
+  skipStoryboardImageWarning,
+  skipStoryboardImageStepText,
+} from '@/utils/pipelineSkip'
+import { videoResolutionLabel, detectVideoProfile } from '@/utils/videoEta'
+import { taskProgressPercent } from '@/utils/taskProgress'
+import {
   characterImageModel,
   sceneImageModel,
   propImageModel,
@@ -2778,10 +2863,15 @@ import {
   storyboardVideoResolution,
   IMAGE_RESOLUTION_OPTIONS,
   VIDEO_RESOLUTION_OPTIONS,
+  imageResolutionLabel,
+  bindImageEta,
   defaultImageModel,
   defaultVideoModel,
   defaultStoryboardImageModel,
   storyboardImageModelOptions,
+  modelLabelFor,
+  isModelUnhealthy,
+  modelHealthHint,
 } from '@/composables/filmCreate/useGenerationModel'
 import { exportStoryboardSheet } from '@/utils/exportStoryboardSheet'
 import StylePickerButton from '@/components/StylePickerButton.vue'
@@ -2806,7 +2896,6 @@ const router = useRouter()
 const store = useFilmStore()
 const genStore = useGenerationTaskStore()
 const { isDark, toggle: toggleTheme } = useTheme()
-const { videoResolution: storeVideoResolution } = storeToRefs(store)
 
 // ── Composable: Navigation ─────────────────────────────
 const { navCollapsed, storyboardMenuExpanded, toggleNav, scrollToTop, scrollToAnchor } = useNavigation()
@@ -2875,6 +2964,19 @@ const customStylePrompt = ref('')
 const projectAspectRatio = ref('16:9')
 const videoClipDuration = ref(5)
 
+/** 视频耗时预估用的模型（选中的或默认的） */
+const videoEtaModel = computed(() => storyboardVideoModel.value || defaultVideoModel.value)
+/** 分辨率下拉的 hover 提示：说明按哪种工作流标定、估算基准 */
+const videoEtaHint = computed(() => {
+  const p = detectVideoProfile(videoEtaModel.value)
+  const kind = p.key === 'double'
+    ? '双采（首采 + latent 放大 + 精修）'
+    : p.key === 'wan'
+      ? 'Wan2.2 快速模型'
+      : '单采'
+  return `预估按「${kind}」标定（${p.secondsPerMpFrame}s / 百万像素·帧），基准为 15 秒镜头，时长翻倍约耗时翻倍；数据来自本地 ComfyUI 实测`
+})
+
 /** 根据 value 查找样式选项对象 */
 function _findStyleOption(val) {
   for (const group of generationStyleOptions) {
@@ -2920,7 +3022,6 @@ const scriptContent = computed({
   get: () => store.scriptContent,
   set: (v) => store.setScriptContent(v)
 })
-const videoResolution = storeVideoResolution
 const videoMusic = ref('')
 const videoSfx = ref('')
 const videoQuality = ref('high')
@@ -2978,6 +3079,8 @@ const pipelineCountdown = ref(0)      // 剩余秒数，0 表示不在倒计时
 const pipelineCountdownMsg = ref('')  // 倒计时说明文字
 const pipelineConcurrency = ref(3)
 const pipelineVideoConcurrency = ref(3)
+/** 一键全流程：跳过分镜图（分镜图不是必经步骤；经典模式下无首帧图的镜头会被自动跳过） */
+const pipelineSkipSbImage = ref(false)
 const pipelineActiveTasks = reactive(new Set())
 
 async function loadPipelineConcurrency() {
@@ -3190,14 +3293,7 @@ const navSteps = computed(() => {
     || epRunning.some((t) => t.resourceType === GEN_RESOURCE.GENERATE_STORYBOARD)
   const sbScriptStatus = sbScriptGen ? 'generating' : sbScriptDone ? 'done' : 'pending'
 
-  // 分镜图
-  const sbImgDone = sbList.length > 0 && sbList.every(sb => hasSbImage(sb))
-  const sbImgGen = generatingSbImageIds.size > 0 || batchImageRunning.value || epRunning.some((t) =>
-    t.resourceType === GEN_RESOURCE.SB_IMAGE
-    || t.resourceType === GEN_RESOURCE.SB_FIRST_IMAGE
-    || t.resourceType === GEN_RESOURCE.SB_LAST_IMAGE
-  )
-  const sbImgStatus = sbImgGen ? 'generating' : sbImgDone ? 'done' : sbList.length > 0 ? 'partial' : 'pending'
+  // 分镜图不作为流程必选项：不再计入左侧导航步骤
 
   // 视频
   const sbVideoAllDone = sbList.length > 0 && sbList.every(sb => getSbAllVideos(sb.id).length > 0)
@@ -3212,7 +3308,6 @@ const navSteps = computed(() => {
     { key: 'props',    label: '道具',        anchor: 'anchor-props',      status: propStatus,      count: propList.length },
     { key: 'scenes',   label: '场景',        anchor: 'anchor-scenes',     status: sceneStatus,     count: sceneList.length },
     { key: 'sb',       label: '分镜脚本',   anchor: 'anchor-storyboard', status: sbScriptStatus,  count: sbList.length },
-    { key: 'sbimg',    label: '分镜图',      anchor: 'anchor-storyboard', status: sbImgStatus,     count: sbList.length },
     { key: 'video',    label: '分镜视频',   anchor: 'anchor-video',      status: videoStatus,     count: 0 },
   ]
 })
@@ -3231,6 +3326,8 @@ const allActiveTaskItems = computed(() => {
     addItem({
       id: `gen:${t.key || t.taskId || t.label}`,
       label: t.label || '任务进行中...',
+      detail: t.message || '',
+      progress: taskProgressPercent(t.progress),
       kind: 'genStore',
       task: t,
     })
@@ -3265,7 +3362,7 @@ const allActiveTaskItems = computed(() => {
   return items
 })
 
-const allActiveTaskLabels = computed(() => allActiveTaskItems.value.map((t) => t.label))
+const allActiveTaskLabels = computed(() => allActiveTaskItems.value.map((t) => (t.detail ? `${t.label} · ${t.detail}` : t.label)))
 
 async function cancelActiveTask(item) {
   if (!item) return
@@ -3703,6 +3800,14 @@ function assetImageUrl(item) {
   if (item.image_url) return imageUrl(item.image_url)
   return ''
 }
+/** 造型图 URL：造型只有一个 image_url 字段，可能是相对存储路径 → 统一成可直接访问的地址 */
+function lookImageUrl(value) {
+  const s = String(value || '').trim()
+  if (!s) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  if (s.startsWith('/static/') || s.startsWith('/api/')) return s
+  return '/static/' + s.replace(/^\/+/, '')
+}
 function hasAssetImage(item) {
   if (!item) return false
   return !!(item.image_url || item.local_path)
@@ -3940,7 +4045,7 @@ function getSbVideoError(storyboardId) {
     if (u) return u
     if (bogusCompleted.error_msg) return bogusCompleted.error_msg
   }
-  const failed = list.filter((i) => i.status === 'failed' && i.error_msg)
+  const failed = list.filter((i) => (i.status === 'failed' || i.status === 'orphaned') && i.error_msg)
   if (failed.length === 0) return ''
   return failed[0].error_msg
 }
@@ -4020,6 +4125,41 @@ function isSbVideoGenerating(sbId) {
     resourceType: GEN_RESOURCE.SB_VIDEO,
     resourceId: sbId,
   })
+}
+
+/** 取分镜视频任务在 genStore 里的实时条目（用于进度条） */
+function sbVideoProgressTask(sb) {
+  if (!sb?.id) return null
+  if (dramaId.value == null || currentEpisodeId.value == null) return null
+  const key = genStore.taskKey({
+    dramaId: dramaId.value,
+    episodeId: currentEpisodeId.value,
+    resourceType: GEN_RESOURCE.SB_VIDEO,
+    resourceId: sb.id,
+  })
+  if (!key) return null
+  const tasks = genStore.tasks
+  if (!tasks || typeof tasks.get !== 'function') return null
+  return tasks.get(key) || null
+}
+
+/** 分镜视频实时进度（0-100，0 表示无百分比 → 前端显示流动条） */
+function sbVideoProgress(sb) {
+  const t = sbVideoProgressTask(sb)
+  const p = t ? taskProgressPercent(t.progress) : null
+  return typeof p === 'number' ? p : 0
+}
+
+/** 排队中/未知 → 不画进度条，只显示「排队中（前面 N 个任务）」 */
+function sbVideoHasProgress(sb) {
+  const t = sbVideoProgressTask(sb)
+  return !!t && taskProgressPercent(t.progress) !== null
+}
+
+/** 分镜视频状态文案（如 ComfyUI 排队中/执行中） */
+function sbVideoProgressMessage(sb) {
+  const t = sbVideoProgressTask(sb)
+  return (t && t.message) || ''
 }
 
 async function recoverAndSyncEpisodeTasks(epId) {
@@ -4770,6 +4910,166 @@ async function loadDrama() {
 
 const EMPTY_ARR = []
 /** 当前分镜已选角色 id 列表（供 el-select 绑定） */
+// ── 角色造型（character_looks）：同一角色按剧集换装 ──
+const characterLooks = ref([])
+const characterLooksLoading = ref(false)
+const characterLookSavingId = ref(null)
+/** 正在生成造型图的造型 id */
+const generatingLookImageId = ref(null)
+/** 当前集各角色的造型（character_id → look），视频参考图按集换装用 */
+const episodeLookMap = ref({})
+
+async function loadCharacterLooks(characterId) {
+  if (!characterId) { characterLooks.value = []; return }
+  characterLooksLoading.value = true
+  try {
+    const res = await characterAPI.listLooks(characterId)
+    characterLooks.value = (res?.items || []).map((x) => ({ ...x, episode_id: x.episode_id ?? null }))
+  } catch (e) {
+    characterLooks.value = []
+  } finally {
+    characterLooksLoading.value = false
+  }
+}
+
+/** 打开角色编辑弹窗：顺带加载造型列表 */
+async function onOpenEditCharacter(char) {
+  editCharacter(char)
+  await loadCharacterLooks(char?.id)
+}
+
+async function addCharacterLook() {
+  const id = editCharacterForm.value?.id
+  if (!id) return
+  characterLookSavingId.value = 'new'
+  try {
+    const res = await characterAPI.createLook(id, {
+      name: `造型 ${characterLooks.value.length + 1}`,
+      costume_text: '',
+      episode_id: currentEpisodeId.value || null,
+      is_default: characterLooks.value.length === 0,
+    })
+    characterLooks.value = [...characterLooks.value, { ...res, episode_id: res?.episode_id ?? null }]
+  } catch (e) {
+    ElMessage.error(e.message || '新增造型失败')
+  } finally {
+    characterLookSavingId.value = null
+  }
+}
+
+async function saveCharacterLook(look) {
+  if (!look?.id) return
+  characterLookSavingId.value = look.id
+  try {
+    const res = await characterAPI.updateLook(look.id, {
+      name: look.name || '',
+      costume_text: look.costume_text || '',
+      episode_id: look.episode_id ?? null,
+      is_default: !!look.is_default,
+      ...(look.image_url ? { image_url: lookImageUrl(look.image_url) } : {}),
+    })
+    const idx = characterLooks.value.findIndex((x) => x.id === look.id)
+    if (idx >= 0) characterLooks.value[idx] = { ...res, episode_id: res?.episode_id ?? null }
+    await loadEpisodeLooks()
+  } catch (e) {
+    ElMessage.error(e.message || '保存造型失败')
+  } finally {
+    characterLookSavingId.value = null
+  }
+}
+
+async function setCharacterLookDefault(look, v) {
+  look.is_default = !!v
+  await saveCharacterLook(look)
+}
+
+async function deleteCharacterLook(look) {
+  if (!look?.id) return
+  try {
+    await ElMessageBox.confirm('删除该造型？', '确认', { type: 'warning' })
+  } catch (_) { return }
+  try {
+    await characterAPI.deleteLook(look.id)
+    characterLooks.value = characterLooks.value.filter((x) => x.id !== look.id)
+    await loadEpisodeLooks()
+  } catch (e) {
+    ElMessage.error(e.message || '删除造型失败')
+  }
+}
+
+/**
+ * 用当前角色图模型为该造型生成一张参考图：
+ * 身份取视觉锚点（不含服装），服装取造型的 costume_text，产物不覆盖角色主图。
+ */
+async function generateLookImage(look) {
+  const charId = editCharacterForm.value?.id
+  if (!charId || !look?.id) return
+  if (!String(look.costume_text || '').trim()) {
+    ElMessage.warning('请先填写造型的服装描述，再生成造型图')
+    return
+  }
+  // 先保存，避免生成用的是旧服装文本
+  await saveCharacterLook(look)
+  generatingLookImageId.value = look.id
+  try {
+    // 造型图固定走 D19 一致性换装（后端优先固定该工作流），不再跟随「角色图模型」
+    const res = await characterAPI.generateLookImage(charId, look.id, {
+      style: getSelectedStyle(),
+      resolution: characterImageResolution.value,
+    })
+    if (res?.warning) ElMessage.warning(res.warning)
+    const imageGen = res?.image_generation
+    const taskId = imageGen?.task_id
+    if (taskId) await pollTask(taskId)
+    // 取回产物路径（该 image_generation 的 local_path / image_url）
+    let imgPath = imageGen?.local_path || imageGen?.image_url || ''
+    if (imageGen?.id) {
+      try {
+        const detail = await imagesAPI.get(imageGen.id)
+        imgPath = detail?.local_path || detail?.image_url || imgPath
+      } catch (_) {}
+    }
+    if (!imgPath) throw new Error('未拿到造型图路径')
+    look.image_url = lookImageUrl(imgPath)
+    await saveCharacterLook(look)
+    // 生成的是四格设定图 → 裁出正面全身那一格作为造型图（单图模型不会听「全身」指令）
+    try {
+      const crop = await characterAPI.cropLookFrontPanel(look.id, { image_url: look.image_url })
+      if (crop?.look?.image_url) {
+        look.image_url = crop.look.image_url
+        await loadCharacterLooks(charId)
+        ElMessage.success('造型图已生成（已裁出正面全身）')
+        return
+      }
+    } catch (_) {}
+    ElMessage.success('造型图已生成')
+  } catch (e) {
+    ElMessage.error(e.message || '生成造型图失败')
+  } finally {
+    generatingLookImageId.value = null
+  }
+}
+
+/** 用角色当前主图作为造型图（零上传成本的起步方式） */
+function useCharacterImageAsLook(look) {
+  const img = editCharacterForm.value?.image_url || editCharacterForm.value?.local_path
+  if (!img) { ElMessage.warning('角色还没有主图'); return }
+  look.image_url = img
+  ElMessage.info('已填入角色主图，记得点「保存」')
+}
+
+/** 拉取当前集各角色造型（视频参考图/道具区共用） */
+async function loadEpisodeLooks() {
+  const ids = (characters.value || []).map((c) => Number(c.id)).filter(Boolean)
+  if (!ids.length) { episodeLookMap.value = {}; return }
+  try {
+    const res = await characterAPI.batchLooks(ids, currentEpisodeId.value)
+    episodeLookMap.value = res?.looks || {}
+  } catch (_) {
+    episodeLookMap.value = {}
+  }
+}
+
 function getSbCharacterIds(sbId) {
   const arr = sbCharacterIds.value[sbId]
   return Array.isArray(arr) && arr.length > 0 ? arr : EMPTY_ARR
@@ -5649,13 +5949,20 @@ async function captureVideoLastFrame(videoUrl) {
   })
 }
 
-/** P0-3: 对分镜图执行超分辨率（2x） */
+/** 分镜图超分：优先 ComfyUI upscale 工作流，不可用时后端自动回退 sharp 2x */
 async function onUpscaleSbImage(sb) {
   if (!sb?.id || upscalingSbIds.has(sb.id)) return
   upscalingSbIds.add(sb.id)
   try {
-    await storyboardsAPI.upscale(sb.id)
-    ElMessage.success('超分完成，图片已更新为高清版本')
+    const res = await storyboardsAPI.upscale(sb.id)
+    if (res?.engine === 'comfyui') {
+      const size = res.width && res.height ? `${res.width}×${res.height}` : ''
+      ElMessage.success(`超分完成${size ? '（' + size + '）' : ''}：${res.workflow || 'ComfyUI 工作流'}`)
+    } else if (res?.fallback_error) {
+      ElMessage.warning(`ComfyUI 超分不可用，已用本地放大：${res.fallback_error}`)
+    } else {
+      ElMessage.success('超分完成，图片已更新为高清版本')
+    }
     await loadSingleStoryboardMedia(sb.id)
   } catch (e) {
     ElMessage.error(e.message || '超分辨率失败')
@@ -6291,6 +6598,14 @@ function getSbUniversalOmniRefSlots(sb) {
 }
 
 /** 全能模式：场景/角色/物品 → 绝对 URL 列表（不含经典分镜中间主图；供可灵 Omni / 火山多图参考，最多 10，方舟侧最多取 9 张） */
+/** 角色在某分镜里的参考图：本集造型图 > 角色主图 */
+function sbCharacterRefImage(character, sb) {
+  const look = character ? episodeLookMap.value[Number(character.id)] : null
+  const lookSrc = look ? lookImageUrl(look.image_url) : ''
+  if (lookSrc) return lookSrc
+  return character && hasAssetImage(character) ? assetImageUrl(character) : ''
+}
+
 function collectSbOmniReferenceAbsoluteUrls(sb) {
   if (!sb?.id) return []
   const urls = []
@@ -6304,6 +6619,10 @@ function collectSbOmniReferenceAbsoluteUrls(sb) {
   const scene = getSbSelectedScene(sb.id)
   if (scene && hasAssetImage(scene)) pushAbs(assetImageUrl(scene))
   for (const c of getSbSelectedCharacters(sb.id)) {
+    // 本集造型图优先（character_looks），没有造型再用角色主图
+    const look = episodeLookMap.value[Number(c.id)]
+    const lookSrc = look ? lookImageUrl(look.image_url) : ''
+    if (lookSrc) { pushAbs(lookSrc); continue }
     if (hasAssetImage(c)) pushAbs(assetImageUrl(c))
   }
   for (const p of getSbSelectedProps(sb.id)) {
@@ -6729,7 +7048,6 @@ async function onGenerateSbVideo(sb) {
       reference_image_urls: referenceUrls,
       style: getSelectedStyle(),
       aspect_ratio: projectAspectRatio.value || '16:9',
-      resolution: videoResolution.value || undefined,
       duration: getSbVideoDurationForApi(sb),
     })
     if (res?.task_id) {
@@ -7188,7 +7506,6 @@ async function startBatchVideoGeneration() {
             reference_image_urls: refUrls,
             style: getSelectedStyle(),
             aspect_ratio: projectAspectRatio.value || '16:9',
-            resolution: videoResolution.value || undefined,
             duration: getSbVideoDurationForApi(sb),
           })
           if (res?.task_id) {
@@ -7783,16 +8100,31 @@ async function runOneClickPipeline(textOnly = false) {
 
     // ════════════════════════════════════════════════════════
     // ⏱ 倒计时 30 秒：请浏览角色/场景/道具图，确认后开始生成分镜图
+    //    （勾选「跳过分镜图」时改为直接确认进入分镜视频）
     // ════════════════════════════════════════════════════════
-    await runPipelineCountdown(30, '角色、场景、道具图片生成完毕，请浏览确认效果。倒计时结束后将开始生成分镜图（消耗较多 Token）。')
+    if (pipelineSkipSbImage.value) {
+      await runPipelineCountdown(30, '角色、场景、道具图片生成完毕，请浏览确认效果。已跳过分镜图，倒计时结束后将直接开始生成分镜视频（消耗最多 Token）。')
+    } else {
+      await runPipelineCountdown(30, '角色、场景、道具图片生成完毕，请浏览确认效果。倒计时结束后将开始生成分镜图（消耗较多 Token）。')
+    }
     await checkPause()
 
     // ════════════════════════════════════════════════════════
-    // 阶段三：分镜图生成（较高消耗）
+    // 阶段三：分镜图生成（较高消耗）—— 分镜图非必经步骤，可按设置跳过
     // ════════════════════════════════════════════════════════
 
     // 步骤 8：生成分镜图
-    {
+    if (pipelineSkipSbImage.value) {
+      await loadStoryboardMedia()
+      boards = store.storyboards || []
+      const impact = analyzeSkipStoryboardImage(boards, {
+        isUniversal: (sb) => isSbUniversalMode(sb.id),
+        hasFrameImage: (sb) => !!getSbFirstFrameUrl(sb),
+      })
+      setPipelineStep(8, skipStoryboardImageStepText(impact))
+      const warn = skipStoryboardImageWarning(impact)
+      if (warn) ElMessage.warning({ message: warn, duration: 6000 })
+    } else {
       await loadStoryboardMedia()
       boards = store.storyboards || []
       const boardsWithoutImg = boards.filter((sb) => !hasSbImage(sb))
@@ -7837,9 +8169,12 @@ async function runOneClickPipeline(textOnly = false) {
 
     // ════════════════════════════════════════════════════════
     // ⏱ 倒计时 20 秒：请浏览分镜图，确认后开始生成分镜视频
+    //    （已跳过分镜图时没有图可看，不再重复等待）
     // ════════════════════════════════════════════════════════
-    await runPipelineCountdown(20, '分镜图生成完毕，请浏览确认图片效果。倒计时结束后将开始生成分镜视频（消耗最多 Token）。')
-    await checkPause()
+    if (!pipelineSkipSbImage.value) {
+      await runPipelineCountdown(20, '分镜图生成完毕，请浏览确认图片效果。倒计时结束后将开始生成分镜视频（消耗最多 Token）。')
+      await checkPause()
+    }
 
     // ════════════════════════════════════════════════════════
     // 阶段四：分镜视频 & 合集（最高消耗）
@@ -7888,7 +8223,6 @@ async function runOneClickPipeline(textOnly = false) {
               reference_image_urls: refUrls,
               style,
               aspect_ratio: projectAspectRatio.value || '16:9',
-              resolution: videoResolution.value || undefined,
               duration: getSbVideoDurationForApi(sb),
             })
             if (res?.task_id) {
@@ -8231,7 +8565,6 @@ async function runRepairPipeline() {
               last_frame_url: vLast,
               reference_image_urls: refUrls,
               aspect_ratio: projectAspectRatio.value || '16:9',
-              resolution: videoResolution.value || undefined,
               duration: getSbVideoDurationForApi(sb),
             })
             if (res?.task_id) {
@@ -8315,8 +8648,21 @@ function applyRouteToStore() {
 
 onMounted(async () => {
   loadPipelineConcurrency()
+  loadEpisodeLooks()
   applyRouteToStore()
   bindGenerationModelPersistence(dramaId)
+  // 图片分辨率下拉的「≈ N 秒」：模型/画幅变化时按本机实测历史刷新
+  bindImageEta(
+    {
+      character: characterImageModel,
+      scene: sceneImageModel,
+      prop: propImageModel,
+      storyboard: storyboardImageModel,
+      defaultImage: defaultImageModel,
+      defaultStoryboard: defaultStoryboardImageModel,
+    },
+    projectAspectRatio
+  )
   await loadGenerationModelOptions()
   loadGenerationModelSelection(dramaId.value)
 })
@@ -8329,6 +8675,16 @@ watch(() => route.params.id, async () => {
 
 // 剧本分集切换时同步 URL query 参数（?episode=<episode_id>），使刷新/分享页面仍保持当前选中集
 // 同时监听 query 变化，支持浏览器前进/后退时自动切换对应集次
+watch(
+  () => currentEpisodeId.value,
+  () => { loadEpisodeLooks() }
+)
+
+watch(
+  () => (characters.value || []).map((c) => c.id).join(','),
+  () => { loadEpisodeLooks() }
+)
+
 watch(
   () => selectedEpisodeId.value,
   (newId) => {
@@ -8728,6 +9084,75 @@ html.light .quick-nav {
   flex: 1;
   min-width: 0;
 }
+
+/* ComfyUI 等长任务的实时进度文案（排队位次 / 已耗时） */
+.atp-item-detail {
+  color: #60a5fa;
+  font-variant-numeric: tabular-nums;
+}
+
+html.light .atp-item-detail { color: #2563eb; }
+
+/* 任务面板：绿色进度条 + 百分比 */
+.atp-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.atp-item-main .atp-item-label {
+  flex: none;
+  display: block;
+  width: 100%;
+}
+
+.atp-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.atp-progress-track {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.atp-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #16a34a, #4ade80);
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.45);
+  transition: width 0.35s ease;
+}
+
+.atp-progress-track.is-indeterminate .atp-progress-fill {
+  width: 35%;
+  animation: atp-progress-slide 1.4s ease-in-out infinite;
+}
+
+@keyframes atp-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+
+.atp-progress-pct {
+  font-size: 0.66rem;
+  line-height: 1;
+  color: #4ade80;
+  font-variant-numeric: tabular-nums;
+  min-width: 26px;
+  text-align: right;
+}
+
+html.light .atp-progress-track { background: rgba(0, 0, 0, 0.12); }
+html.light .atp-progress-pct { color: #15803d; }
+
 .atp-item-close {
   display: inline-flex;
   align-items: center;
@@ -10407,6 +10832,34 @@ html.light .sb-ctrl-mode-btn.el-button:hover {
   color: var(--el-text-color-secondary);
   padding: 8px;
 }
+.char-look-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+html.light .char-look-row { border-color: rgba(0, 0, 0, 0.08); }
+.char-look-thumb {
+  width: 56px;
+  height: 72px;
+  flex: none;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.char-look-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.char-look-thumb.is-clickable { cursor: zoom-in; }
+.char-look-thumb.is-clickable:hover { outline: 1px solid var(--el-color-primary); }
+.char-look-thumb-empty { font-size: 11px; color: #909399; }
+.char-look-main { flex: 1; min-width: 0; }
+.char-look-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.char-look-actions { display: flex; flex-direction: column; gap: 4px; flex: none; }
 .sb-image-actions {
   display: flex;
   gap: 8px;
@@ -10447,6 +10900,56 @@ html.light .sb-video-placeholder {
   color: #409eff;
   font-size: 0.85rem;
 }
+
+/* 分镜视频生成中：绿色进度条 + 百分比 + 状态文案 */
+.sb-gen-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 260px;
+  margin-top: 6px;
+}
+
+.sb-gen-progress-track {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.sb-gen-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #16a34a, #4ade80);
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.5);
+  transition: width 0.35s ease;
+}
+
+.sb-gen-progress-track.is-indeterminate .sb-gen-progress-fill {
+  width: 35%;
+  animation: atp-progress-slide 1.4s ease-in-out infinite;
+}
+
+.sb-gen-progress-pct {
+  font-size: 0.75rem;
+  color: #4ade80;
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+}
+
+.sb-gen-progress-msg {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: #86efac;
+}
+
+html.light .sb-gen-progress-track { background: rgba(0, 0, 0, 0.12); }
+html.light .sb-gen-progress-pct { color: #15803d; }
+html.light .sb-gen-progress-msg { color: #15803d; }
 .sb-video-error {
   color: #f56c6c;
   font-size: 0.75rem;

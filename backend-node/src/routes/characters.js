@@ -1,12 +1,114 @@
 const fs = require('fs');
 const path = require('path');
 const response = require('../response');
+const lookService = require('../services/characterLookService');
 const characterLibraryService = require('../services/characterLibraryService');
 const storageLayout = require('../services/storageLayout');
 const seedance2AssetGuards = require('../utils/seedance2AssetGuards');
 
 function routes(db, cfg, log, uploadService) {
   return {
+    // ── 角色造型（character_looks）：同一角色按剧集切换服装 ──
+    /** 批量解析某集下各角色当前造型（前端一次性拿） */
+    looksBatch: (req, res) => {
+      try {
+        const ids = String(req.query?.character_ids || '')
+          .split(',')
+          .map((x) => Number(String(x).trim()))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        const episodeId = req.query?.episode_id;
+        const map = lookService.resolveManyForEpisode(db, ids, episodeId);
+        response.success(res, { episode_id: episodeId != null && episodeId !== '' ? Number(episodeId) : null, looks: map });
+      } catch (err) {
+        log.error('characters looks batch', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    /** 某角色的全部造型（老 stages 会自动迁移成造型） */
+    listLooks: (req, res) => {
+      try {
+        const ch = db.prepare('SELECT id, stages FROM characters WHERE id = ? AND deleted_at IS NULL').get(Number(req.params.id));
+        if (!ch) return response.notFound(res, '角色不存在');
+        try {
+          lookService.ensureLooksFromStages(db, ch);
+        } catch (_) {}
+        response.success(res, { items: lookService.listByCharacter(db, ch.id) });
+      } catch (err) {
+        log.error('characters listLooks', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    createLook: (req, res) => {
+      try {
+        const out = lookService.create(db, req.params.id, req.body || {});
+        if (!out.ok) return response.badRequest(res, out.error);
+        response.created(res, out.look);
+      } catch (err) {
+        log.error('characters createLook', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    /** 为造型生成一张参考图（单人正面、纯色背景；不覆盖角色主图） */
+    generateLookImage: async (req, res) => {
+      try {
+        const body = req.body || {};
+        const out = await characterLibraryService.generateCharacterLookImage(
+          db,
+          log,
+          cfg,
+          req.params.id,
+          req.params.lookId,
+          body.model,
+          body.style,
+          body.resolution != null ? Number(body.resolution) : undefined
+        );
+        if (!out.ok) {
+          if (out.error === 'character not found') return response.notFound(res, '角色不存在');
+          if (out.error === 'unauthorized') return response.notFound(res, '剧集不存在或无权限');
+          return response.badRequest(res, out.error);
+        }
+        response.success(res, {
+          message: '造型图生成任务已提交',
+          image_generation: out.image_generation,
+          warning: out.warning,
+        });
+      } catch (err) {
+        log.error('characters generateLookImage', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    /** 设定图生成完成后：裁出正面全身格作为造型图 */
+    cropLookFrontPanel: async (req, res) => {
+      try {
+        const body = req.body || {};
+        const out = await characterLibraryService.cropLookFrontPanel(db, log, cfg, req.params.lookId, body.image_url);
+        if (!out.ok) return response.badRequest(res, out.error);
+        response.success(res, { look: out.look, cropped: out.cropped });
+      } catch (err) {
+        log.error('characters cropLookFrontPanel', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    updateLook: (req, res) => {
+      try {
+        const out = lookService.update(db, req.params.lookId, req.body || {});
+        if (!out.ok) return response.badRequest(res, out.error);
+        response.success(res, out.look);
+      } catch (err) {
+        log.error('characters updateLook', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    deleteLook: (req, res) => {
+      try {
+        const out = lookService.remove(db, req.params.lookId);
+        if (!out.ok) return response.badRequest(res, out.error);
+        response.success(res, { message: '删除成功' });
+      } catch (err) {
+        log.error('characters deleteLook', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
     getOne: (req, res) => {
       try {
         const row = db.prepare(

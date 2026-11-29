@@ -9,6 +9,7 @@ const response = require('../response');
 const aiConfigService = require('../services/aiConfigService');
 const workflowStore = require('../services/comfyuiWorkflow');
 const comfyClient = require('../services/comfyuiClient');
+const configSync = require('../services/comfyuiConfigSync');
 
 const COMFY_PROVIDERS = new Set(['comfyui', 'comfy']);
 const SERVICE_TYPES_BY_KIND = {
@@ -108,8 +109,12 @@ function routes(db, log) {
       try {
         const result = workflowStore.createWorkflow(db, req.body || {});
         if (!result.ok) return response.badRequest(res, result.error);
+        // 新注册的工作流立即写进 AI 配置的模型列表，否则下拉里看不到
+        const modelSync = configSync.syncWorkflowModelsToConfigs(db, log, {
+          kinds: [String(req.body?.kind || 'image').toLowerCase()],
+        });
         log.info('comfyui workflow created', { id: result.id, name: req.body?.name, kind: req.body?.kind });
-        response.created(res, workflowStore.getWorkflow(db, result.id));
+        response.created(res, { ...workflowStore.getWorkflow(db, result.id), model_sync: modelSync });
       } catch (err) {
         log.error('comfyui createWorkflow', { error: err.message });
         response.internalError(res, err.message);
@@ -118,9 +123,19 @@ function routes(db, log) {
 
     updateWorkflow: (req, res) => {
       try {
+        const before = workflowStore.getWorkflow(db, req.params.id);
         const result = workflowStore.updateWorkflow(db, req.params.id, req.body || {});
         if (!result.ok) return response.badRequest(res, result.error);
-        response.success(res, workflowStore.getWorkflow(db, result.id));
+        const after = workflowStore.getWorkflow(db, result.id);
+        // 改名：旧名从配置里移除，新名补进列表
+        let renameSync = null;
+        if (before && after && before.name !== after.name) {
+          renameSync = configSync.removeWorkflowModelFromConfigs(db, log, before.name);
+        }
+        const modelSync = configSync.syncWorkflowModelsToConfigs(db, log, {
+          kinds: [String(after?.kind || 'image').toLowerCase()],
+        });
+        response.success(res, { ...after, model_sync: modelSync, rename_sync: renameSync });
       } catch (err) {
         log.error('comfyui updateWorkflow', { error: err.message });
         response.internalError(res, err.message);
@@ -129,9 +144,12 @@ function routes(db, log) {
 
     deleteWorkflow: (req, res) => {
       try {
+        const before = workflowStore.getWorkflow(db, req.params.id);
         const ok = workflowStore.deleteWorkflow(db, req.params.id);
         if (!ok) return response.notFound(res, '工作流不存在');
-        response.success(res, { id: Number(req.params.id) });
+        // 已删除的工作流名会永远生成失败，从配置模型列表里一并移除
+        const modelSync = before ? configSync.removeWorkflowModelFromConfigs(db, log, before.name) : null;
+        response.success(res, { id: Number(req.params.id), model_sync: modelSync });
       } catch (err) {
         log.error('comfyui deleteWorkflow', { error: err.message });
         response.internalError(res, err.message);
@@ -278,10 +296,26 @@ function routes(db, log) {
           only: req.body?.only,
           limit: req.body?.limit,
         });
-        response.success(res, report);
+        // 导入后把工作流名同步进 AI 配置，否则新工作流在模型下拉里看不到
+        const modelSync = configSync.syncWorkflowModelsToConfigs(db, log, {
+          kinds: ['image', 'video', 'upscale', 'inpaint'],
+        });
+        response.success(res, { ...report, model_sync: modelSync });
       } catch (err) {
         log.error('comfyui importInstance', { error: err.message, kind: err.kind });
         response.badRequest(res, err.message || '导入失败');
+      }
+    },
+
+    /** 手动把已注册工作流同步进 AI 配置模型列表（只增不删） */
+    syncModels: (req, res) => {
+      try {
+        const kinds = Array.isArray(req.body?.kinds) ? req.body.kinds : undefined;
+        const report = configSync.syncWorkflowModelsToConfigs(db, log, { kinds });
+        response.success(res, report);
+      } catch (err) {
+        log.error('comfyui syncModels', { error: err.message });
+        response.internalError(res, err.message);
       }
     },
 

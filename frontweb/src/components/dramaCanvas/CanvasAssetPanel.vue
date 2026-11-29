@@ -175,7 +175,7 @@ const canGenerate = computed(() => !previewUrl.value)
 const entityStatus = computed(() => props.entity?.status || '')
 const entityStatusLabel = computed(() => {
   const s = entityStatus.value
-  const map = { pending: '待生成', processing: '生成中', completed: '已完成', failed: '失败' }
+  const map = { pending: '待生成', processing: '生成中', completed: '已完成', failed: '失败', orphaned: '已中断' }
   return map[s] || (previewUrl.value ? '已有参考图' : '无参考图')
 })
 

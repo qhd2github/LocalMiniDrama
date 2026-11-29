@@ -7,8 +7,8 @@ export const generationStyleOptions = [
     label: '写实 / 影视',
     options: [
       { label: '写实',    value: 'realistic',
-        prompt:   '超写实摄影风格，8K超清细节，精准自然光照，真实皮肤纹理，专业摄影机拍摄，RAW原片质感，超高清锐度，人物面部毛孔清晰可见',
-        promptEn: 'photorealistic, ultra-detailed, 8k uhd, sharp focus, natural lighting, real skin texture, hyperrealism, professional photography, RAW photo',
+        prompt:   '超写实摄影风格，精准自然光照，真实皮肤纹理，锐利对焦',
+        promptEn: 'photorealistic, sharp focus, natural lighting, real skin texture, film grain',
         color: 'linear-gradient(135deg,#c9a87c,#7c5e3c)', thumb: '/style-thumbs/realistic.jpg' },
       { label: '电影感',  value: 'cinematic',
         prompt:   '电影级大片画面，变形镜头压缩感，胶片颗粒质感，伦勃朗式戏剧性布光，浅景深虚化背景，专业调色风格，史诗级构图，35mm胶片美学，宽画幅银幕比例',

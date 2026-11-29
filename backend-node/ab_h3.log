@@ -1,0 +1,23 @@
+原始分镜时长: 15 → 临时改为 5
+
+=== 提交 U17-MiniMax-H3-latent放大双采8步
+task_id: 43551144-b4fb-4256-8bd3-22381f5f1c8c
+...........................................................................................................
+ U17-MiniMax-H3-latent放大双采8步 → completed 535s 
+
+=== 提交 U24-30秒直出MiniMaxH3双采图音参考生视频V2
+task_id: 7b09f5cb-26e1-4513-961f-b8d91b972f78
+..
+ U24-30秒直出MiniMaxH3双采图音参考生视频V2 → failed 10s err=节点 136(MiniMaxH3ReferenceToVideo): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing
+
+=== 提交 U32-Minimax-H3-1080P-高动态不糊-BUNNY-SelfLift
+task_id: 0029e899-da2b-4ada-8240-8455575698bd
+.
+ U32-Minimax-H3-1080P-高动态不糊-BUNNY-SelfLift → failed 5s err=节点 90(MiniMaxH3AudioConditioningT8): Value not in list
+
+已恢复分镜时长: 15
+
+===== 汇总 =====
+{"model":"U17-MiniMax-H3-latent放大双采8步","status":"completed","seconds":535,"video_gen_id":36,"local_path":"projects/0002_20261127_衣服设计天才302/videos/vg_36_3ff6cf3c.mp4","error":""}
+{"model":"U24-30秒直出MiniMaxH3双采图音参考生视频V2","status":"failed","seconds":10,"video_gen_id":37,"local_path":null,"error":"节点 136(MiniMaxH3ReferenceToVideo): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing; 节点 9211(ModelPreviewOverrideKJ): Required input is missing"}
+{"model":"U32-Minimax-H3-1080P-高动态不糊-BUNNY-SelfLift","status":"failed","seconds":5,"video_gen_id":38,"local_path":null,"error":"节点 90(MiniMaxH3AudioConditioningT8): Value not in list"}

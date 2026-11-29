@@ -22,6 +22,10 @@ function createApp() {
   const taskService = require('./services/taskService');
   taskService.failOrphanedAsyncTasksOnStartup(db, log);
 
+  // 重启后无法恢复的生成记录标记为 orphaned（有上游任务 ID 的视频留给下面的轮询恢复）
+  const { markOrphanedGenerationsOnStartup } = require('./services/orphanedGenerations');
+  markOrphanedGenerationsOnStartup(db, log);
+
   const { resumeProcessingVideoGenerations } = require('./services/videoService');
   resumeProcessingVideoGenerations(db, log);
 

@@ -1148,8 +1148,23 @@ Follow ART STYLE / 画风 block at the start of the user message if present.`;
 /**
  * 角色参考表提示词生成：文本AI将角色外貌描述转化为工业分栏角色参考表绘图提示词（非四宫格）
  */
-function getRolePolishPrompt(cfg) {
+/**
+ * @param {object} cfg
+ * @param {{descriptionLang?: 'zh'|'en'}} [opts] descriptionLang='en' 时要求分区内容用英文书写
+ *   （SDXL 系模型如 juggernaut-xl 的 CLIP 基本读不懂中文，中文描述会被当噪音）
+ */
+function getRolePolishPrompt(cfg, opts = {}) {
   const style = styleTextZhForPolish(cfg);
+  const descLang = opts.descriptionLang === 'en' ? 'en' : 'zh';
+  const descLangBlock = descLang === 'en'
+    ? `
+
+## 描述语言（本轮强制）
+- 本角色将用 SDXL 系模型出图，**所有分区的内容必须用英文书写**（分区标题【…】保留中文原样，便于人阅读）
+- 英文用逗号分隔的短语，不用完整句子；每个分区不超过 25 个英文词
+- 五官/发型/服装的中文术语请翻成常见英文视觉词（如 narrow eyes、high nose bridge、single-breasted blazer）
+`
+    : '';
   return `# 工业角色参考表标准提示词生成器
 
 ## 你的身份
@@ -1171,21 +1186,25 @@ function getRolePolishPrompt(cfg) {
 - **禁止侧身全身**：不设置 90° 侧面全身面板
 - **FRONT VIEW 与 BACK VIEW**：同一角色、同一套服装版本、同一身高比例、同一灯光与同一标尺尺度；正面与背面均为稳定直立全身（头顶到脚底），不做动作姿势，无扭身；双臂自然下垂于体侧，手部自然
 - **SIDE PROFILE CLOSE-UP**：90° 侧面脸部特写（非全身），展示侧脸轮廓、鼻梁侧面、耳部、发型侧面与下颌线；**必须与左侧 FACE HERO CLOSE-UP 同一张脸**（不可变成另一年龄或另一妆面），与正脸形成互补而非重复
-- **COSTUME / SUIT DETAIL VIEW 与 MATERIAL & TEXTURE NOTES**：仅在右侧区域内展示衣领、袖口、腰带、鞋靴、配饰、边缘轮廓及布料/金属/皮革/绷带等材质；**MATERIAL & TEXTURE NOTES** 只能用**短标签**（如 cloth、metal、leather、wet fabric、edge wear），**不得**写成横跨全画幅的底部长文说明栏
+- **COSTUME / SUIT DETAIL VIEW**：仅在右侧区域内展示衣领、袖口、腰带、鞋靴、配饰、边缘轮廓，**并在同一分区内呈现布料/金属/皮革/绷带等材质质感**（材质写在描述里，不单独设标签墙——图像模型渲染标签文字必然乱码）
 - **可选**：**SIGNATURE PROP / EQUIPMENT DETAIL** 小窗（按需）
 - **取消**：色板条、调色块模块
 - **分隔**：各面板之间细浅灰分割线，边界规整、留白克制；整体 4K 级细节密度、结构稳定的电影工业参考表质感
 
 ### 输出语言约束
-- **禁止情绪描写**：禁止「带憧憬」、「给人…感」等
-- **禁止抽象形容**：禁止「俊美」「自信」「温柔」等无法直接画出的词
 - **只用具象描述**：可视化物理特征
+- **正向叙述**：全部使用正向描述（「平直浓密的眉」「双臂自然下垂」），不写「不是/禁止/不要/无……」这类否定句——否定词会被图像模型当正向词吃进去
+- **不写情绪与抽象形容**：「带憧憬」「俊美」「自信」等无法直接画出的词一律换成可视特征
 
 ### 避免与生图侧重复
-- **不要**重复赘述纯白底、禁止拼贴分镜等生图 API 系统提示里已有的硬性条款
-- **须**在润色输出中明确：标题条应显示的标题文字、各分区的英文标签名（如 FACE HERO CLOSE-UP、FRONT VIEW、SIDE PROFILE CLOSE-UP、MATERIAL & TEXTURE NOTES），并与上方【输出格式】各节一一对应（参考表画面上的技术标签不是「水印」）
-- 正文仍以具象外貌/服装/材质为主，避免空洞「8K」「超高清」堆砌
+- **不重复**纯白底、版式分栏等生图侧系统提示里已有的硬性条款（生图侧会自动拼版式与画风）
+- 各分区标题（如 FACE HERO CLOSE-UP）保留即可；**不要求**画面上渲染文字标签——图像模型渲染中英文标签会乱码，文字由后期排版保证
+- 正文以具象外貌/服装/材质为主，不堆砌空洞的「8K」「超高清」形容词
 
+### 长度预算（控制注意力密度）
+- 每个分区 ≤ 40 个汉字；全文 ≤ 320 个汉字
+- 同一特征只写一次，不跨分区重复（一致性由生图侧版式条款保证）
+${descLangBlock}
 ## 时代服装匹配表
 
 | 类型 | 服装体系 |
@@ -1213,7 +1232,7 @@ function getRolePolishPrompt(cfg) {
 服装: 款式名称，主色，材质，领型，袖型
 
 【标题栏】
-标题条内要显示的确切标题文字（通常即角色名）
+只写标题文案的用途说明（如「角色名」），不输出具体中文标题文字——图像模型不渲染中文，文字由后期排版保证
 
 【FACE HERO CLOSE-UP｜左竖栏】
 主脸特写（竖向大画幅）：发际线到下颌，肤质、眉眼妆面、唇形与整体脸型比例
@@ -1228,29 +1247,22 @@ function getRolePolishPrompt(cfg) {
 90° 侧面脸部特写：侧脸轮廓、鼻梁侧面、耳部、发型侧面、下颌线与唇线侧面（与左栏正脸同一人，互补不重复）
 
 【COSTUME / SUIT DETAIL VIEW｜右区】
-衣领、袖口、腰带、鞋靴、配饰、裁片边缘等（不写整景）
-
-【MATERIAL & TEXTURE NOTES｜右区小标签】
-若干短英文或中英标签列举材质关键词（非长段落）
+衣领、袖口、腰带、鞋靴、配饰、裁片边缘，以及针织/梭织/皮革等材质与褶皱细节（不写整景）
 
 【SIGNATURE PROP / EQUIPMENT DETAIL｜可选】
-仅当有原文依据时写道具局部特写说明`;
+仅当有原文依据时写出该分区；无依据时**整段省略**（不要输出「无原文依据」「不设此项」这类占位文字）`;
 }
 
 /**
  * 角色参考表图片生成：图片AI 的 system prompt，工业分栏版式（非四宫格），画风由用户消息首部强调
  */
 function getRoleGenerateImagePrompt() {
-  return `Industrial character reference sheet — image only, no text reply.
-
-ONE image, single canvas (NOT a 2×2 or 4×4 grid, NOT four equal quadrants). Layout:
-- Top: thin light-gray technical TITLE BAR; title text must be legible (use the character name / title given in the user prompt body).
-- Main area FIXED SPLIT: LEFT ~1/3 COLUMN = FACE HERO CLOSE-UP (tall vertical hero face; maximize face scale, reduce empty margin).
-- RIGHT ~2/3 = labeled sub-panels: FRONT VIEW (front full body), BACK VIEW (back full body), SIDE PROFILE CLOSE-UP (90° profile face close-up, not full body), COSTUME / SUIT DETAIL VIEW, MATERIAL & TEXTURE NOTES (short tags only: cloth, metal, leather, edge wear — NOT a full-width bottom text bar). Optional SIGNATURE PROP / EQUIPMENT DETAIL if the user prompt mentions that prop.
-- NO left-profile full-body panel. FRONT and BACK: same character, same outfit, same proportions, same lighting and scale; neutral standing, head-to-toe, arms at sides, no action pose. SIDE PROFILE CLOSE-UP complements FACE HERO (same identity/age/makeup; profile view, not duplicate front face).
-- Costume/material only in right-side panels. No color-swatch strip. Fine light-gray dividers. Cinematic industrial reference sheet, 4K detail density — not a poster, not a comic grid, not a photo collage.
-
-Solid white only (RGB 255,255,255). No watermark logos. Panel titles and material tags printed ON the reference sheet are required. No environment/ground beyond minimal foot contact if needed. Follow ART STYLE / 画风 / MANDATORY ART STYLE at the start of the user message if present.`;
+  // 说明：图像模型不处理否定词（写 NO grid 反而会把 grid 喂进注意力），也不擅长渲染面板文字。
+  // 因此这里只做「正向版式描述」，否定项统一走负面提示词（见 characterLibraryService.ROLE_SHEET_NEGATIVE_PROMPT）。
+  return `Character reference sheet on one single canvas, thin light-gray dividers, solid white background.
+Left third: face hero close-up, tight vertical crop from hairline to jaw, large face.
+Right two thirds: front full-body view, back full-body view, 90-degree profile face close-up, costume and fabric detail close-up.
+Same character, same outfit, same proportions and lighting across all panels; front and back are neutral head-to-toe standing poses with arms relaxed at the sides; the profile close-up complements the front face (same identity and age).`;
 }
 
 /**

@@ -4460,40 +4460,74 @@ async function pollComfyUIVideoTask(db, log, videoGenId, taskId, config, maxAtte
   }
 
   let lastError = '';
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    let entry = null;
+  // ComfyUI 队列/进度：每轮轮询给 async_tasks 写「排队中/执行中（已 xx）」（内部 5s 节流）
+  const progressReporter = require('./comfyuiProgress');
+  let progressTaskId = null;
+  if (db) {
     try {
-      entry = await comfy.getHistory(config, taskId);
-    } catch (e) {
-      lastError = e.message || String(e);
-      // 单次网络/网关抖动不立刻失败；实例长时间不可达最终会超时
-      if (attempt === 1 || attempt % 10 === 0) {
-        log.warn('[ComfyUI视频] 查询任务失败，继续重试', {
-          video_gen_id: videoGenId,
-          attempt,
-          error: e.message,
-          kind: e.kind,
-        });
+      const t = db.prepare('SELECT task_id FROM video_generations WHERE id = ?').get(Number(videoGenId));
+      progressTaskId = (t && t.task_id) || null;
+    } catch (_) {}
+  }
+  const pollStartedAt = Date.now();
+  // WebSocket 节点级进度（真实百分比）：与 /queue 轮询并行，不支持时退回时间估算
+  const wsWatch = progressReporter.watchPromptProgress(db, log, {
+    config,
+    promptId: taskId,
+    taskId: progressTaskId,
+    elapsedBaseMs: Date.now() - pollStartedAt,
+  });
+  try {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (progressTaskId) {
+        progressReporter
+          .reportComfyPromptProgress(db, log, {
+            taskId: progressTaskId,
+            promptId: taskId,
+            config,
+            elapsedMs: Date.now() - pollStartedAt,
+          })
+          .catch(() => {});
       }
-    }
-    if (entry) {
-      const state = comfy.completionStatus(entry);
-      if (state === 'success') {
-        const files = comfy.collectOutputFiles(entry, { kind: 'video', outputNodes });
-        if (files.length === 0) {
-          return { error: 'ComfyUI 执行完成但未找到视频产物（检查 SaveVideo / VHS_VideoCombine 节点）' };
+      let entry = null;
+      try {
+        entry = await comfy.getHistory(config, taskId);
+      } catch (e) {
+        lastError = e.message || String(e);
+        // 单次网络/网关抖动不立刻失败；实例长时间不可达最终会超时
+        if (attempt === 1 || attempt % 10 === 0) {
+          log.warn('[ComfyUI视频] 查询任务失败，继续重试', {
+            video_gen_id: videoGenId,
+            attempt,
+            error: e.message,
+            kind: e.kind,
+          });
         }
-        const videoUrl = comfy.viewUrl(config, files[0]);
-        log.info('[ComfyUI视频] ✓ 完成', { video_gen_id: videoGenId, prompt_id: taskId, file: files[0].filename });
-        return { video_url: videoUrl };
       }
-      if (state === 'error') {
-        return { error: comfy.executionErrorMessage(entry) || 'ComfyUI 执行失败' };
+      if (entry) {
+        const state = comfy.completionStatus(entry);
+        if (state === 'success') {
+          const files = comfy.collectOutputFiles(entry, { kind: 'video', outputNodes });
+          if (files.length === 0) {
+            return { error: 'ComfyUI 执行完成但未找到视频产物（检查 SaveVideo / VHS_VideoCombine 节点）' };
+          }
+          const videoUrl = comfy.viewUrl(config, files[0]);
+          log.info('[ComfyUI视频] ✓ 完成', { video_gen_id: videoGenId, prompt_id: taskId, file: files[0].filename });
+          return { video_url: videoUrl };
+        }
+        if (state === 'error') {
+          return { error: comfy.executionErrorMessage(entry) || 'ComfyUI 执行失败' };
+        }
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, Math.max(1000, intervalMs)));
       }
     }
-    if (attempt < maxAttempts) {
-      await new Promise((resolve) => setTimeout(resolve, Math.max(1000, intervalMs)));
-    }
+  } finally {
+    try {
+      wsWatch.stop();
+    } catch (_) {}
+    progressReporter.forgetComfyProgress(progressTaskId);
   }
   return {
     error: `ComfyUI 视频生成超时（${Math.round((maxAttempts * intervalMs) / 1000)}s）${lastError ? '：' + lastError : ''}`,

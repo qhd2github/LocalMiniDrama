@@ -2,6 +2,8 @@ const response = require('../response');
 const imageService = require('../services/imageService');
 const taskService = require('../services/taskService');
 const backgroundExtractionService = require('../services/backgroundExtractionService');
+const { sizeFromLongSide } = require('../utils/imageSizing');
+const { estimateImageSeconds, MAX_SAMPLES } = require('../utils/imageEta');
 
 function routes(db, cfg, log) {
   return {
@@ -42,6 +44,40 @@ function routes(db, cfg, log) {
         response.success(res, { message: '删除成功' });
       } catch (err) {
         log.error('images delete', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    /**
+     * 图片耗时预估：按「模型 + 画幅 + 长边档位」返回实测中位数
+     * GET /images/estimate?model=T01-Krea2&aspect=16:9&sizes=1024,1280,1536
+     */
+    estimate: (req, res) => {
+      try {
+        const model = String(req.query?.model || '').trim();
+        const aspect = String(req.query?.aspect || '16:9').trim() || '16:9';
+        const sizes = String(req.query?.sizes || '1024,1280,1536')
+          .split(',')
+          .map((s) => Number(String(s).trim()))
+          .filter((n) => Number.isFinite(n) && n >= 64 && n <= 4096);
+        if (!model || !sizes.length) {
+          return response.success(res, { model, aspect, sample_count: 0, items: [] });
+        }
+        const rows = db
+          .prepare(
+            `SELECT size, created_at, completed_at FROM image_generations
+              WHERE status = 'completed' AND deleted_at IS NULL AND model = ?
+                AND size IS NOT NULL AND created_at IS NOT NULL AND completed_at IS NOT NULL
+              ORDER BY id DESC LIMIT ?`
+          )
+          .all(model, MAX_SAMPLES);
+        const items = sizes.map((longSide) => {
+          const size = sizeFromLongSide(aspect, longSide) || null;
+          const est = size ? estimateImageSeconds(rows, size) : { seconds: 0, samples: 0, basis: 'none' };
+          return { long_side: longSide, size, ...est };
+        });
+        response.success(res, { model, aspect, sample_count: rows.length, items });
+      } catch (err) {
+        log.error('images estimate', { error: err.message });
         response.internalError(res, err.message);
       }
     },

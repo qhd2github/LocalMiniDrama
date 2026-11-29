@@ -9,6 +9,15 @@
  */
 import { ref, watch } from 'vue'
 import { aiAPI } from '@/api/ai'
+import { comfyuiAPI } from '@/api/comfyui'
+import { imagesAPI } from '@/api/images'
+import { imageEtaLabel } from '@/utils/imageEta'
+import {
+  buildModelHealthMap,
+  isModelUnusable,
+  modelOptionLabel,
+  unusableModelHint,
+} from '@/utils/modelHealth'
 
 export const characterImageModel = ref('')
 export const sceneImageModel = ref('')
@@ -45,6 +54,9 @@ export const defaultVideoModel = ref('')
 export const defaultStoryboardImageModel = ref('')
 export const storyboardImageModelOptions = ref([])
 
+/** ComfyUI 工作流健康状态：模型名 → ok/missing/invalid（用于下拉置灰与标注） */
+export const modelHealth = ref({})
+
 /** 从 AI 配置列表里摊平出可选模型（默认配置的模型排前） */
 export function modelOptionsFromConfigs(configs) {
   const list = Array.isArray(configs) ? configs.filter((c) => c && c.is_active !== false) : []
@@ -80,6 +92,67 @@ export function pickDefaultModelFromConfigs(configs) {
   return first || ''
 }
 
+/** 图片耗时预估（模型 → { 长边: 秒 }），数据来自后端本机实测历史 */
+export const imageEtaByModel = ref({})
+/** 已请求过的 (模型|画幅|档位) 组合，避免下拉反复打接口 */
+const imageEtaFetched = new Set()
+
+/**
+ * 批量拉取图片耗时预估（按模型去重，单模型一次请求拿全部档位）
+ * @param {string[]} models 需要预估的模型名
+ * @param {string} aspect 项目画幅，如 '16:9'
+ * @param {boolean} force 忽略缓存重新拉（生成完成后可刷新）
+ */
+export async function refreshImageEta(models, aspect = '16:9', force = false) {
+  const sizes = IMAGE_RESOLUTION_OPTIONS.map((o) => o.value)
+  const ratio = String(aspect || '16:9').trim() || '16:9'
+  const uniq = Array.from(new Set((Array.isArray(models) ? models : [models])
+    .map((m) => String(m || '').trim())
+    .filter(Boolean)))
+  await Promise.all(uniq.map(async (model) => {
+    const cacheKey = `${model}|${ratio}|${sizes.join(',')}`
+    if (!force && imageEtaFetched.has(cacheKey)) return
+    imageEtaFetched.add(cacheKey)
+    try {
+      const res = await imagesAPI.estimate({ model, aspect: ratio, sizes: sizes.join(',') })
+      const map = {}
+      for (const item of (res && res.items) || []) {
+        if (item && Number(item.seconds) > 0) map[item.long_side] = Number(item.seconds)
+      }
+      imageEtaByModel.value = { ...imageEtaByModel.value, [model]: map }
+    } catch (_) {
+      // 预估失败（老后端 / 接口抖动）→ 不显示时间，不影响生成
+      imageEtaFetched.delete(cacheKey)
+    }
+  }))
+}
+
+/** 图片分辨率下拉项文案：`1280 长边 ≈ 18 秒`（无实测数据时只显示档位） */
+export function imageResolutionLabel(model, option) {
+  const label = (option && option.label) || ''
+  const map = imageEtaByModel.value[String(model || '').trim()]
+  const seconds = map && option ? map[option.value] : 0
+  return imageEtaLabel(label, seconds)
+}
+
+/** 监听「模型 / 画幅」变化，自动刷新图片耗时预估 */
+export function bindImageEta(modelsRef, aspectRef) {
+  let timer = null
+  watch(
+    [() => [modelsRef.character.value, modelsRef.scene.value, modelsRef.prop.value, modelsRef.storyboard.value, modelsRef.defaultImage.value, modelsRef.defaultStoryboard.value], () => aspectRef.value],
+    () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        refreshImageEta(
+          [modelsRef.character.value, modelsRef.scene.value, modelsRef.prop.value, modelsRef.storyboard.value, modelsRef.defaultImage.value, modelsRef.defaultStoryboard.value],
+          aspectRef.value
+        )
+      }, 200)
+    },
+    { immediate: true }
+  )
+}
+
 export async function loadGenerationModelOptions() {
   try {
     const [imgs, vids, sbImgs] = await Promise.all([
@@ -99,6 +172,39 @@ export async function loadGenerationModelOptions() {
   } catch (_) {
     /* 保持旧选项，避免接口抖动时下拉清空 */
   }
+  await loadModelHealth()
+}
+
+/** 拉取 ComfyUI 工作流健康状态（缺节点/模型的工作流在下拉里置灰并标注） */
+export async function loadModelHealth() {
+  try {
+    const [imgRes, vidRes] = await Promise.all([
+      comfyuiAPI.listWorkflows('image').catch(() => null),
+      comfyuiAPI.listWorkflows('video').catch(() => null),
+    ])
+    const items = [
+      ...((imgRes && imgRes.items) || []),
+      ...((vidRes && vidRes.items) || []),
+    ]
+    modelHealth.value = buildModelHealthMap(items)
+  } catch (_) {
+    /* 健康状态不可用时保持旧值，不阻断生成入口 */
+  }
+}
+
+/** 下拉选项标签（默认标记 + 不可用原因） */
+export function modelLabelFor(model, isDefault) {
+  return modelOptionLabel(model, isDefault, modelHealth.value)
+}
+
+/** 模型是否不可用（缺节点/模型、工作流非法）→ 下拉置灰 */
+export function isModelUnhealthy(model) {
+  return isModelUnusable(modelHealth.value, model)
+}
+
+/** 当前选择/默认模型不可用时的提示文案 */
+export function modelHealthHint(model) {
+  return unusableModelHint(modelHealth.value, model)
 }
 
 const MODEL_FIELD_REFS = () => ({

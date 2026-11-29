@@ -1561,11 +1561,44 @@ async function callComfyUIImageApi(db, config, log, opts) {
   let submitted;
   try {
     submitted = await comfy.submitPrompt(config, built.prompt, { fetchImpl });
-    const entry = await comfy.waitForPrompt(config, submitted.prompt_id, {
-      fetchImpl,
-      timeoutMs,
-      intervalMs: 1000,
+    // ComfyUI 队列/进度：长任务期间给 async_tasks 写「排队中/执行中（已 xx）」
+    const progress = require('./comfyuiProgress');
+    let progressTaskId = null;
+    try {
+      const r = db.prepare('SELECT task_id FROM image_generations WHERE id = ?').get(Number(image_gen_id));
+      progressTaskId = (r && r.task_id) || null;
+    } catch (_) {}
+    const startedAt = Date.now();
+    // WebSocket 节点级进度（真实百分比）；不支持时自动退回 /queue + 时间估算
+    const wsWatch = progress.watchPromptProgress(db, log, {
+      config,
+      promptId: submitted.prompt_id,
+      taskId: progressTaskId,
     });
+    let entry;
+    try {
+      entry = await comfy.waitForPrompt(config, submitted.prompt_id, {
+        fetchImpl,
+        timeoutMs,
+        intervalMs: 1000,
+        onTick: () => {
+          if (!progressTaskId) return;
+          progress
+            .reportComfyPromptProgress(db, log, {
+              taskId: progressTaskId,
+              promptId: submitted.prompt_id,
+              config,
+              elapsedMs: Date.now() - startedAt,
+            })
+            .catch(() => {});
+        },
+      });
+    } finally {
+      try {
+        wsWatch.stop();
+      } catch (_) {}
+      progress.forgetComfyProgress(progressTaskId);
+    }
     const files = comfy.collectOutputFiles(entry, {
       kind: 'image',
       outputNodes: parsed.outputNodes,
@@ -1637,6 +1670,17 @@ async function callImageApi(db, log, opts) {
   }
   if (requestedModel && model && requestedModel !== model) {
     log.warn('[图生] 模型被替换（不在该配置的模型列表内）', { requested: requestedModel, resolved: model });
+  }
+  // P0：把「实际解析出的模型」写回记录（请求未指定模型、走配置默认模型时，记录里的 model 原本是 null）
+  if (image_gen_id && model) {
+    try {
+      db.prepare(
+        `UPDATE image_generations SET model = ?, updated_at = ?
+          WHERE id = ? AND (model IS NULL OR TRIM(model) = '')`
+      ).run(String(model), new Date().toISOString(), Number(image_gen_id));
+    } catch (e) {
+      log.warn('[图生] 写入解析后的模型失败（忽略）', { image_gen_id, error: e.message });
+    }
   }
 
   // ── 参考图标签注入：为所有非 Gemini 模型将标签注入 prompt 文本 ─────────────────────────────
@@ -1858,6 +1902,8 @@ async function callImageApi(db, log, opts) {
  * 与场景图一致：创建 task 并写入 task_id，便于前端轮询 /tasks/:task_id 获知完成或报错。
  */
 function createAndGenerateImage(db, log, opts) {
+  /** 是否把产物写回角色主图（造型图生成时传 false） */
+  const persistToCharacter = opts.persist_to_character !== false;
   const {
     drama_id,
     character_id,
@@ -1869,6 +1915,9 @@ function createAndGenerateImage(db, log, opts) {
     quality,
     provider,
     user_negative_prompt,
+    reference_image_urls,
+    files_base_url,
+    storage_local_path,
   } = opts;
   const negRow = (user_negative_prompt && String(user_negative_prompt).trim()) || null;
   const now = new Date().toISOString();
@@ -1928,6 +1977,10 @@ function createAndGenerateImage(db, log, opts) {
         image_type,
         image_gen_id: imageGenId,
         user_negative_prompt: user_negative_prompt || undefined,
+        // 允许调用方传参考图（角色「造型图」用它锁脸）
+        reference_image_urls: reference_image_urls || undefined,
+        files_base_url,
+        storage_local_path,
       });
       const now2 = new Date().toISOString();
       if (result.error) {
@@ -1989,7 +2042,8 @@ function createAndGenerateImage(db, log, opts) {
         }
       }
       taskService.updateTaskResult(db, taskId, { image_generation_id: imageGenId, image_url: persistedImageUrl, local_path: localPath, status: 'completed' });
-      if (charIdNum != null) {
+      // persist_to_character=false：只生成图，不改角色主图（角色「造型图」用这个，避免顶掉主图）
+      if (charIdNum != null && persistToCharacter) {
         try {
           // 旧图追加到 extra_images，与上传逻辑保持一致
           const oldChar = db

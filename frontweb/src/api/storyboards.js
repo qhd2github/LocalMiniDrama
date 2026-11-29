@@ -121,8 +121,8 @@ export const storyboardsAPI = {
   batchInferParams(episodeId, overwrite = false) {
     return request.post('/storyboards/batch-infer-params', { episode_id: episodeId, overwrite })
   },
-  upscale(id) {
-    return request.post(`/storyboards/${id}/upscale`, {})
+  upscale(id, body) {
+    return request.post(`/storyboards/${id}/upscale`, body || {})
   },
   /** 尾帧衔接：提取当前分镜视频最后一帧，设为下一个分镜的首帧 */
   linkTailFrame(id, data) {

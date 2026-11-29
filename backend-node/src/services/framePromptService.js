@@ -1,6 +1,7 @@
 // 与 Go application/services/frame_prompt_service.go 对齐：生成首帧/关键帧/尾帧/分镜板/动作序列提示词
 const loadConfig = require('../config').loadConfig;
 const promptI18n = require('./promptI18n');
+const lookService = require('./characterLookService');
 const aiClient = require('./aiClient');
 const taskService = require('./taskService');
 const { safeParseAIJSON } = require('../utils/safeJson');
@@ -124,7 +125,19 @@ function cleanAppearanceForIdentity(appText) {
   return t;
 }
 
-function buildCharacterAnchorText(name, anchors, appearance) {
+/**
+ * 角色身份 + 造型文本：身份来自 identity_anchors（已剥离服装），
+ * 服装来自该角色「本集造型」的 costume_text（character_looks），两者职责分离。
+ * @param {string} name
+ * @param {object|null} anchors
+ * @param {string} appearance
+ * @param {string} [costumeText] 本集造型服装描述
+ */
+function buildCharacterAnchorText(name, anchors, appearance, costumeText) {
+  const costume = String(costumeText || '').trim();
+  // 造型不只是服装：可以承载体型/身体状态变化（怀孕、受伤包扎、剪短发等），
+  // 因此标签用 Look 而不是 Costume，且身份锚点的「外貌锁定」只锁脸部特征。
+  const withCostume = (text) => (costume ? `${text} | Look: ${costume}` : text);
   if (anchors && typeof anchors === 'object' && Object.keys(anchors).length > 0) {
     const parts = [`Character: ${name}`];
     if (anchors.face_shape && anchors.face_shape !== 'unspecified') {
@@ -149,18 +162,31 @@ function buildCharacterAnchorText(name, anchors, appearance) {
     if (anchors.unique_marks && anchors.unique_marks !== 'none' && anchors.unique_marks !== 'unspecified') {
       parts.push(`Marks: ${anchors.unique_marks}`);
     }
-    return parts.join('; ');
+    return withCostume(parts.join('; '));
   }
   // fallback: 清洗 appearance，只保留固定身份特征，彻底剔除服装/配饰等可变描述
   const cleaned = cleanAppearanceForIdentity(appearance);
   if (cleaned) {
-    return `${name}（${cleaned}）—— 以上为该角色固定视觉身份锚点，生成画面时必须严格以此为基础，禁止添加任何未在此列出的外貌细节（发型/颜色/脸型/气质等）`;
+    return withCostume(`${name}（${cleaned}）—— 以上为该角色固定视觉身份锚点，生成画面时必须严格以此为基础，禁止添加任何未在此列出的脸部特征（脸型/五官/发型/肤色）；服装、体型与身体状态的变化以 Look 描述为准`);
   }
-  return name;
+  return costume ? `${name} | Look: ${costume}` : name;
 }
 
 function loadStoryboardCharacterNames(db, storyboardId) {
   const sid = Number(storyboardId);
+  /** 本分镜所属剧集 + 角色在该集的造型服装描述（character_looks） */
+  let lookEpisodeId = null;
+  try {
+    lookEpisodeId = lookService.episodeIdOfStoryboard(db, sid);
+  } catch (_) {}
+  const costumeOf = (characterId) => {
+    try {
+      const look = lookService.resolveForCharacterEpisode(db, characterId, lookEpisodeId);
+      return (look && look.costume_text) || '';
+    } catch (_) {
+      return '';
+    }
+  };
   let ids = [];
   let usedExplicitCharactersColumn = false;
 
@@ -209,7 +235,7 @@ function loadStoryboardCharacterNames(db, storyboardId) {
             return nameRows.map((r) => {
               let anchors = null;
               if (r.identity_anchors) { try { anchors = JSON.parse(r.identity_anchors); } catch (_) {} }
-              return buildCharacterAnchorText(r.name, anchors, r.appearance);
+              return buildCharacterAnchorText(r.name, anchors, r.appearance, costumeOf(r.id));
             });
           }
         }
@@ -235,7 +261,7 @@ function loadStoryboardCharacterNames(db, storyboardId) {
     if (r.identity_anchors) {
       try { anchors = JSON.parse(r.identity_anchors); } catch (_) {}
     }
-    return buildCharacterAnchorText(r.name, anchors, r.appearance);
+    return buildCharacterAnchorText(r.name, anchors, r.appearance, costumeOf(r.id));
   });
 }
 

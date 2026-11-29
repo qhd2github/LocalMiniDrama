@@ -7,7 +7,7 @@ import { generationAPI } from '@/api/generation'
 import { uploadAPI } from '@/api/upload'
 import { useGenerationTaskStore, GEN_RESOURCE } from '@/stores/generationTaskStore'
 import { buildExtractTaskMeta, isEpisodeExtractRunning } from '@/composables/useGenerationTaskSync'
-import { characterImageModel, characterImageResolution, resolveSelectedModel } from './useGenerationModel'
+import { characterImageModel, characterImageResolution, defaultImageModel, resolveSelectedModel } from './useGenerationModel'
 
 /**
  * 角色管理 Composable
@@ -170,8 +170,9 @@ export function useCharacters(deps) {
       stages: char.stages ? (typeof char.stages === 'string' ? char.stages : JSON.stringify(char.stages, null, 2)) : '',
     }
     showEditCharacter.value = true
+    // 提取角色后后端会异步预生成 polished_prompt，这里**静默**补填：
+    // 不再把输入框/按钮置为 loading（之前如果后端没有预生成任务，UI 会一直显示「AI 正在生成提示词…」且按钮点不动）
     if (!char.polished_prompt && char.id && (char.appearance || char.description)) {
-      editCharacterPromptGenerating.value = true
       let elapsed = 0
       editCharacterPollTimer = setInterval(async () => {
         elapsed += 3
@@ -179,18 +180,15 @@ export function useCharacters(deps) {
           const res = await characterAPI.get(char.id)
           const prompt = res?.character?.polished_prompt
           if (prompt) {
-            if (editCharacterForm.value?.id === char.id) {
+            if (editCharacterForm.value?.id === char.id && !editCharacterForm.value.polished_prompt) {
               editCharacterForm.value.polished_prompt = prompt
             }
             stopCharacterPromptPoll()
-            editCharacterPromptGenerating.value = false
-          } else if (elapsed >= 60) {
+          } else if (elapsed >= 24) {
             stopCharacterPromptPoll()
-            editCharacterPromptGenerating.value = false
           }
         } catch (_) {
           stopCharacterPromptPoll()
-          editCharacterPromptGenerating.value = false
         }
       }, 3000)
     }
@@ -268,7 +266,8 @@ export function useCharacters(deps) {
     if (!form?.id) return
     editCharacterPromptGenerating.value = true
     try {
-      const res = await characterAPI.generatePrompt(form.id)
+      // 传当前角色图模型：后端据此判断该模型族是否更适合英文提示词（SDXL 系读不懂中文）
+      const res = await characterAPI.generatePrompt(form.id, resolveSelectedModel(characterImageModel.value || defaultImageModel.value), getSelectedStyle())
       if (res?.polished_prompt) {
         form.polished_prompt = res.polished_prompt
         ElMessage.success('提示词已生成')

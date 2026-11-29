@@ -95,6 +95,7 @@ const { spawnSync } = require('child_process');
 const { randomUUID } = require('crypto');
 const videoClient = require('./videoClient');
 const taskService = require('./taskService');
+const { flattenModelIds, pickModelId } = require('./modelId');
 const { ipv4Request, formatNetError } = require('../utils/ipv4Http');
 const storageLayout = require('./storageLayout');
 const { getFfmpegPath, getFfprobePath, hasLocalFfmpeg } = require('../utils/ffmpegPath');
@@ -617,23 +618,12 @@ function resumeFailedVideoPoll(db, log, videoGenId) {
   return { ok: true, item: getById(db, id) };
 }
 
-/** 启动时恢复 processing 视频任务；无 provider_task_id 的视为中断 */
+/**
+ * 启动时恢复 processing 视频任务。
+ * 没有 provider_task_id 的记录已由 orphanedGenerations.markOrphanedGenerationsOnStartup
+ * 在 app 启动时统一标记为 orphaned，这里只负责真正可恢复的记录（有上游任务 ID）。
+ */
 function resumeProcessingVideoGenerations(db, log) {
-  const stuck = db
-    .prepare(
-      `SELECT id, task_id FROM video_generations
-       WHERE status = 'processing' AND deleted_at IS NULL
-         AND (provider_task_id IS NULL OR TRIM(provider_task_id) = '')`
-    )
-    .all();
-  const stuckMsg = '服务重启后无法恢复轮询（缺少厂商任务 ID），请重新生成';
-  for (const s of stuck) {
-    const now = new Date().toISOString();
-    setVideoGenFailed(db, s.id, stuckMsg, now);
-    if (s.task_id) taskService.updateTaskError(db, s.task_id, stuckMsg);
-    log.warn('Marked interrupted video generation as failed', { videoGenId: s.id });
-  }
-
   const resumable = db
     .prepare(
       `SELECT id FROM video_generations
@@ -651,6 +641,27 @@ function resumeProcessingVideoGenerations(db, log) {
       });
     });
   }
+}
+
+/**
+ * P0：把「实际解析出的模型」写回 video_generations.model
+ * - 请求里已带 model（含 ComfyUI 工作流名）→ 保持不动；
+ * - 否则按本次实际使用的配置解析：default_model → 模型列表第一个。
+ */
+function persistResolvedVideoModel(db, log, videoGenId, row, config) {
+  const requested = String((row && row.model) || '').trim();
+  if (requested) return requested;
+  const resolved = pickModelId(config && config.default_model) || flattenModelIds(config && config.model)[0] || '';
+  if (!resolved) return '';
+  try {
+    db.prepare('UPDATE video_generations SET model = ?, updated_at = ? WHERE id = ?')
+      .run(resolved, new Date().toISOString(), videoGenId);
+    if (row) row.model = resolved;
+    log.info('视频模型已解析并写入记录', { videoGenId, model: resolved, config_id: config.id });
+  } catch (e) {
+    log.warn('写入视频模型失败（忽略）', { videoGenId, error: e.message });
+  }
+  return resolved;
 }
 
 async function processVideoGeneration(db, log, videoGenId) {
@@ -681,6 +692,8 @@ async function processVideoGeneration(db, log, videoGenId) {
       if (row.task_id) taskService.updateTaskError(db, row.task_id, '未配置视频模型');
       return;
     }
+    // P0：把「实际解析出的模型」落到记录里，避免走配置默认模型时 model 一直为 null
+    persistResolvedVideoModel(db, log, videoGenId, row, config);
     let reference_urls = null;
     if (row.reference_image_urls) {
       try {
@@ -818,7 +831,7 @@ function createGeneration(db, log, body) {
   // 按模型解析真实厂商，避免默认写成 chatfire 导致后续鉴权判断偏差
   const matched = videoClient.getDefaultVideoConfig(db, model || undefined);
   const provider = body.provider || matched?.provider || 'chatfire';
-  const resolvedModel = model || matched?.default_model || null;
+  const resolvedModel = model || pickModelId(matched?.default_model) || flattenModelIds(matched?.model)[0] || null;
   const duration = body.duration ?? null;
   let aspectRatio = null;
   if (body.aspect_ratio != null && String(body.aspect_ratio).trim() !== '') {

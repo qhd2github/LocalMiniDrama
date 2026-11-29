@@ -402,6 +402,23 @@ function rowToItem(r) {
  * 这是实际发给图片AI的完整 prompt，与 polished_prompt 字段内容一致。
  */
 /**
+ * SDXL 系模型（juggernaut / realvis / sdxl / pony 等）的 CLIP 基本读不懂中文，
+ * 中文分区描述会被当成噪音 → 这类模型让润色 LLM 直接输出英文描述。
+ */
+const SDXL_LIKE_MODEL = /(juggernaut|realvis|sdxl|pony|dreamshaper|epicrealism|majicmix|chilloutmix|jibmix|animagine)/i;
+
+/** 该模型是否更适合英文提示词 */
+function prefersEnglishDescription(modelName) {
+  return SDXL_LIKE_MODEL.test(String(modelName || ''));
+}
+
+/** 润色提示词的可选参数（按模型族选择描述语言） */
+function rolePolishOptions(modelName) {
+  const descriptionLang = prefersEnglishDescription(modelName) ? 'en' : 'zh';
+  return { descriptionLang };
+}
+
+/**
  * 从描述文本中识别性别，用于在英文约束里强调，防止图片 AI 生成错误性别。
  * @returns {'MALE'|'FEMALE'|null}
  */
@@ -449,30 +466,157 @@ function detectGenderFromDescription(text) {
  * @param {string} [styleEn] default_style_en 或 fallback default_style
  * @param {string} [styleZh] default_style_zh（可与 en 相同；相同时不重复输出英文行）
  */
+/**
+ * 从角色外貌描述里抽出「服装」那一句（含配饰）。
+ * 用途：造型只写体型变化（如怀孕）没写衣服时，沿用角色原有服装，避免模型自由发挥换装。
+ */
+function extractClothingFromAppearance(appearance) {
+  const t = String(appearance || '');
+  if (!t) return '';
+  const parts = t.split(/[，。；,;\n]/).map((x) => x.trim()).filter(Boolean);
+  const hits = parts.filter((seg) =>
+    /(身穿|穿着|身着|衣着|着装|披着|套着|dressed in|wearing)/i.test(seg)
+    || /(连衣裙|长裙|短裙|裙子|衬衫|西装|外套|大衣|风衣|夹克|毛衣|针织|T恤|长裤|短裤|牛仔裤|裤|鞋|高跟鞋|运动鞋|耳饰|项链|腕表|手表|腰带|帽|裙)/.test(seg)
+      && !/(脸|眼|眉|唇|鼻|发|肤色|身材|手|颈)/.test(seg)
+  );
+  return hits.join('，');
+}
+
+/** 造型描述里是否已经指定了服装 */
+const CLOTHING_HINT = /(衣|裙|裤|西装|衬衫|外套|大衣|风衣|夹克|毛衣|针织|T恤|吊带|鞋|靴|袜|帽|围巾|腰带|耳饰|项链|腕表|手表|dress|skirt|shirt|pants|trousers|suit|coat|jacket|sweater|shoe|boot|hat|scarf)/i;
+
+/**
+ * 角色参考表的默认负面提示词。
+ * 正向提示词里不再写「NOT grid / No watermark」这类否定句——注意力不会执行否定，
+ * 反而把 grid / collage / text 这些词喂进模型；统一放到负面提示词里。
+ */
+const ROLE_SHEET_NEGATIVE_PROMPT = [
+  '2x2 grid', 'four equal quadrants', 'split panels', 'side-by-side layout',
+  'photo collage', 'comic panels', 'multiple images in one frame',
+  'watermark', 'logo', 'signature', 'text', 'caption', 'letters', 'chinese characters',
+  'environment', 'background scenery', 'furniture', 'floor shadow',
+  'extra limbs', 'extra fingers', 'deformed hands', 'mutated hands',
+  'plastic skin', 'oversaturated', 'blurry', 'lowres', 'jpeg artifacts',
+].join(', ');
+
+/** 合并角色资产自定义负面词与参考表默认负面词（已包含的项不重复追加） */
+function buildRoleSheetNegativePrompt(userNegative) {
+  const user = String(userNegative || '').trim();
+  if (!user) return ROLE_SHEET_NEGATIVE_PROMPT;
+  const lower = user.toLowerCase();
+  const extra = ROLE_SHEET_NEGATIVE_PROMPT
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t) => t && !lower.includes(t.toLowerCase()));
+  return extra.length ? `${user}, ${extra.join(', ')}` : user;
+}
+
+/**
+ * 组装角色参考表的最终生图提示词。
+ * 结构：画风（只出现一次）→ 版式（正向描述）→ 分区内容 → 性别锁定 → 质量词。
+ * 刻意不再重复画风（原来 zh + en + Reiterate 三处重复，浪费 token 且摊薄权重）。
+ */
 function buildFourViewImagePrompt(fourViewDescription, styleEn, styleZh) {
-  const imageLayoutInstruction = promptI18n.getRoleGenerateImagePrompt();
-  const zh = (styleZh || '').trim();
+  const layout = promptI18n.getRoleGenerateImagePrompt();
   const en = (styleEn || '').trim();
+  const zh = (styleZh || '').trim();
+  // 画风只出现一次：优先英文（CLIP/T5 对英文风格词更敏感），没有英文才退回中文
+  const styleLine = en ? `Art style: ${en}.` : (zh ? `画风：${zh}` : '');
 
-  const styleLines = [];
-  if (zh) styleLines.push(`【画风·最高优先级】四格统一：${zh}`);
-  if (en && en !== zh) styleLines.push(`MANDATORY ART STYLE (all 4 panels): ${en}.`);
-  else if (en && !zh) styleLines.push(`MANDATORY ART STYLE (all 4 panels): ${en}.`);
-  const styleHeader = styleLines.length ? `${styleLines.join('\n')}\n\n` : '';
-
+  const description = sanitizeFourViewDescription(fourViewDescription);
   const gender = detectGenderFromDescription(fourViewDescription);
-  const genderEnforcement = gender === 'MALE'
-    ? 'GENDER: male only — masculine build and facial features; do not feminize.'
+  const genderLine = gender === 'MALE'
+    ? 'Male character only: masculine build and facial features.'
     : gender === 'FEMALE'
-      ? 'GENDER: female only — feminine build and facial features; do not masculinize.'
+      ? 'Female character only: feminine build and facial features.'
       : '';
 
-  const tailParts = [];
-  if (genderEnforcement) tailParts.push(genderEnforcement);
-  if (zh || en) tailParts.push(`Reiterate: same art style as above (${en || zh}).`);
-  const tail = tailParts.length ? `\n\n---\n\n${tailParts.join(' ')}` : '';
+  const body = [styleLine, layout, description, genderLine].filter(Boolean).join('\n\n');
+  // 质量词只补「还没出现过」的：项目画风里通常已含 sharp focus / real skin texture，避免重复摊薄权重
+  const qualityLine = dedupeQualityFragments(
+    'photoreal skin texture, sharp focus, natural lighting, RAW photo, ultra detailed',
+    body
+  );
+  return qualityLine ? `${body}\n\n${qualityLine}` : body;
+}
 
-  return `${styleHeader}${imageLayoutInstruction}\n\n---\n\n${fourViewDescription}${tail}`;
+/**
+ * 清洗 AI 润色的分区描述：
+ * - 丢掉「无原文依据，不设此项」这类空分区（模型会照着画一个空框，白占像素）
+ * - 丢掉【标题栏】内的中文标题（图像模型渲染中文必然乱码，负面词里也禁了 text）
+ */
+function sanitizeFourViewDescription(description) {
+  const text = String(description || '').trim();
+  if (!text) return '';
+  // 没有【分区】结构（降级成单段外貌描述、或模型没按格式输出）→ 原样保留，避免整段被清空
+  if (!text.includes('【')) return text;
+  const emptyBody = /^(无|没有|不设|无原文依据|none|n\/a|not applicable|skip|-|—)/i;
+  const blocks = text.split(new RegExp('\n(?=【)'));
+  const kept = [];
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const head = lines[0] || '';
+    const rest = lines.slice(1).join('\n').trim();
+    const restPlain = rest.replace(/[（(].*?[）)]/g, '').trim();
+    if (head.includes('标题栏')) continue;
+    if (!restPlain || emptyBody.test(restPlain)) continue;
+    kept.push(block.trim());
+  }
+  const out = kept.join('\n');
+  // 兜底：全部被判空时不清空（宁可多一点噪音，也不能丢掉人物描述）
+  return out || text;
+}
+
+/** 比较用归一化：小写、连字符转空格、压缩空白 */
+function normalizeForCompare(text) {
+  return String(text || '').toLowerCase().replace(/[-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** 逐项剔除已在正文中出现的质量词（忽略连字符、大小写、复数差异） */
+function dedupeQualityFragments(fragments, haystack) {
+  const hay = normalizeForCompare(haystack);
+  return String(fragments || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t) => {
+      if (!t) return false;
+      const key = normalizeForCompare(t);
+      if (hay.includes(key)) return false;
+      const singular = key.replace(/(\w{3,})s/g, '$1');
+      return !hay.includes(singular);
+    })
+    .join(', ');
+}
+
+/**
+ * 判断 polished_prompt 是否已是「拼好的完整提示词」（画风 + 版式 + 分区 + 性别 + 质量词）。
+ * 新版只存**分区内容**，画风/版式在生成时才拼；旧数据里是整段，需要原样使用避免二次包裹。
+ */
+function isFullAssembledPrompt(text) {
+  const t = String(text || '');
+  if (!t.trim()) return false;
+  return /^\s*Art style:/im.test(t)
+    || /Character reference sheet on one single canvas/i.test(t)
+    || /MANDATORY ART STYLE/i.test(t)
+    || /Male character only:|Female character only:/i.test(t);
+}
+
+/** polished_prompt（分区内容）→ 真正发给图片模型的整段提示词 */
+function composeFourViewPrompt(storedPrompt, styleEn, styleZh) {
+  const stored = String(storedPrompt || '').trim();
+  if (isFullAssembledPrompt(stored)) return stored;   // 旧版整段：原样使用
+  return buildFourViewImagePrompt(stored, styleEn, styleZh);
+}
+
+/** 旧版版式标记：命中说明是改造前的 polished_prompt，需要按新版式重建 */
+const LEGACY_PROMPT_MARKERS = ['image only, no text reply', 'not a 2×2 or 4×4 grid', 'industrial character reference sheet'];
+
+/** 已保存的 polished_prompt 是否是改造前的旧版 */
+function isLegacyFourViewPrompt(text) {
+  const t = String(text || '');
+  if (!t.trim()) return false;
+  const lower = t.toLowerCase();
+  return LEGACY_PROMPT_MARKERS.some((m) => lower.includes(m.toLowerCase()));
 }
 
 /**
@@ -499,7 +643,7 @@ async function generateCharacterPromptOnly(db, log, cfg, characterId, modelName,
     appearanceText = charRow.name || '';
   }
 
-  const systemPrompt = promptI18n.getRolePolishPrompt(mergedCfg);
+  const systemPrompt = promptI18n.getRolePolishPrompt(mergedCfg, rolePolishOptions(modelName));
   const userPrompt = `角色名称：${charRow.name}\n\n角色描述：\n${appearanceText}`;
 
   log.info('[四视图提示词] 开始生成', { character_id: characterId, name: charRow.name });
@@ -516,9 +660,9 @@ async function generateCharacterPromptOnly(db, log, cfg, characterId, modelName,
     fourViewDescription = appearanceText;
   }
 
-  const styleEn = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
-  const styleZh = (mergedCfg.style.default_style_zh || '').trim();
-  const polishedPrompt = buildFourViewImagePrompt(fourViewDescription, styleEn, styleZh);
+  // 只保存「分区内容」：画风/版式/性别/质量词在生成时由 composeFourViewPrompt 拼上，
+  // 这样这个输入框短、可读、可改，且换画风不用逐角色重新生成。
+  const polishedPrompt = sanitizeFourViewDescription(fourViewDescription);
 
   // 保存到 characters.polished_prompt
   db.prepare('UPDATE characters SET polished_prompt = ?, updated_at = ? WHERE id = ?').run(
@@ -527,6 +671,375 @@ async function generateCharacterPromptOnly(db, log, cfg, characterId, modelName,
 
   log.info('[四视图提示词] 生成并保存完成', { character_id: characterId, length: polishedPrompt.length });
   return { ok: true, polished_prompt: polishedPrompt };
+}
+
+/**
+ * 为某套造型生成一张「造型参考图」：单人、正面、纯色背景，产出后由前端写回 character_looks.image_url。
+ * 身份用 identity_anchors（不含服装），服装用造型的 costume_text —— 与日常出图链路一致的分工。
+ */
+/**
+ * 为某套造型生成一张「造型参考图」：单人 · 全身 · 纯色背景，并把**角色主图作为参考图**锁住脸部身份。
+ * 身份脸部特征来自参考图 + identity_anchors；服装/体型/身体状态来自 look.costume_text。
+ */
+/**
+ * 造型图首选工作流：Flux2-Klein 一致性换装（锁脸 + 全身）。
+ * 造型图对"参考图 + 全身构图"要求高，纯文生图工作流做不到，所以这里固定优先它。
+ */
+const LOOK_IMAGE_PREFERRED_WORKFLOW = 'D19-Flux2Klein9B超强一致换装';
+
+/** 找一个可用的「换装/一致性」参考图工作流（优先固定名字，其次按名称模糊匹配） */
+function pickLookWorkflow(db, requested) {
+  try {
+    const exact = db.prepare(
+      "SELECT name FROM comfy_workflows WHERE name = ? AND kind = 'image' AND deleted_at IS NULL AND health_status = 'ok' LIMIT 1"
+    ).get(LOOK_IMAGE_PREFERRED_WORKFLOW);
+    if (exact && exact.name) return exact.name;
+    const fuzzy = db.prepare(
+      `SELECT name FROM comfy_workflows
+        WHERE deleted_at IS NULL AND kind = 'image' AND health_status = 'ok'
+          AND (name LIKE '%换装%' OR name LIKE '%一致%')
+        ORDER BY id DESC LIMIT 1`
+    ).get();
+    return (fuzzy && fuzzy.name) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * ComfyUI 工作流是否吃参考图（含 LoadImage / VHS_LoadImage / 绑定里有 image 输入）。
+ * 纯文生图工作流（如 juggernaut-xl-t2i）会**静默忽略**参考图 → 造型图脸对不上，必须在提交前拦住。
+ */
+function comfyWorkflowSupportsReference(db, modelName) {
+  if (!modelName) return true;
+  try {
+    const wfStore = require('./comfyuiWorkflow');
+    const row = wfStore.findWorkflowByName(db, modelName);
+    if (!row) return true; // 找不到工作流就不做判定，交给下游报错
+    const json = row.workflow_json ? JSON.parse(row.workflow_json) : {};
+    const hasImageLoader = Object.values(json || {}).some((n) => /LoadImage|LoadVideo|VHS_Load/i.test(n?.class_type || ''));
+    const bindings = row.bindings ? JSON.parse(row.bindings) : {};
+    const hasImageBinding = Object.keys(bindings || {}).some((k) => /image|reference/i.test(k));
+    return hasImageLoader || hasImageBinding;
+  } catch (_) {
+    return true;
+  }
+}
+
+/**
+ * 从设定图里裁出「脸特写」那一格（左 1/3）。
+ * 用途：造型要改变体型（怀孕/增重/受伤）时，只锁脸、不把参考图的瘦身形带进来。
+ */
+async function cropCharacterSheetFacePanel(db, log, storageLocalPath, imageRef, variant = 'a') {
+  try {
+    const sharp = require('sharp');
+    const src = String(imageRef || '').trim();
+    if (!src) return null;
+    const relPath = src.replace(/^https?:\/\/[^/]+\//, '').split('/static/').pop().replace(/^\/+/, '');
+    const abs = require('path').join(storageLocalPath, relPath);
+    if (!require('fs').existsSync(abs)) return null;
+    const meta = await sharp(abs).metadata();
+    const w = meta.width || 0;
+    const h = meta.height || 0;
+    if (!w || !h || w / h < 1.45) return null;
+    const left = Math.round(w * 0.01);
+    const width = Math.round(w * 0.30);
+    const outRel = relPath.replace(/(\.[a-z]+)$/i, `_face_${variant}$1`);
+    const outAbs = require('path').join(storageLocalPath, outRel);
+    // 两个变体差 1px，避免下游按路径去重后只剩 1 张（部分工作流要求 2 个参考槽）
+    const pad = variant === 'b' ? 1 : 0;
+    await sharp(abs).extract({ left, top: 0, width: Math.max(2, width - pad), height: h }).toFile(outAbs);
+    return outRel;
+  } catch (err) {
+    if (log) log.warn('[造型图] 脸特写裁切失败', { error: err.message });
+    return null;
+  }
+}
+
+/**
+ * 从身份文本里剔除妆容描述。
+ * 原因：角色 appearance / identity_anchors 里常写「涂着亮色唇膏」「妆容精致」「bright lipstick」，
+ * 这些词会直接盖掉造型里的「素颜 / 无妆容」，导致怎么改都带口红。
+ */
+function stripMakeupFromIdentity(text) {
+  const t = String(text || '');
+  if (!t) return t;
+  const cleaned = t
+    .replace(/[，、;；]?\s*(with\s+)?(bright|red|bold)?\s*lipstick/gi, '')
+    .replace(/[，、;；]?\s*(full lips with|with)\s*makeup/gi, '')
+    .replace(/[，、;；]?\s*(heavy|light|full|natural)?\s*makeup/gi, '')
+    .replace(/[，、;；]?\s*(eyeshadow|eyeliner|mascara|blush|foundation)/gi, '')
+    .replace(/[，、;；]?\s*涂着[^，。；,;]*唇膏/g, '')
+    .replace(/[，、;；]?\s*[浓精]?妆容[^，。；,;]*/g, '')
+    .replace(/[，、;；]?\s*(口红|唇膏|唇彩)/g, '')
+    .replace(/[，、;；]?\s*(眼影|腮红|睫毛膏|眼线)/g, '')
+    .replace(/\|\s*$/, '')
+    .replace(/([;；,])\s*(?=[;；,])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || t;
+}
+
+/** 造型是否在改变体型/身体状态（这类造型不能把"全身参考图"塞进去，否则体型会被拉回原样） */
+const BODY_CHANGE_HINT = /(孕|怀孕|pregnant|孕肚|腹部|隆起|大肚子|肚|胖|瘦|增重|减重|受伤|绷带|骨折|年龄|变老|衰老|肌肉|健壮|纤细|发福)/i;
+
+/** 把常见中文体型/状态词补成英文短语（Flux/T5 英文权重更高，中文单靠一句常被参考图压过） */
+function bodyStateHints(text) {
+  const t = String(text || '');
+  const out = [];
+  if (/孕晚期|third trimester/i.test(t)) out.push('third trimester pregnancy, very large pregnant belly (8-9 months), the belly protrudes clearly beyond the torso outline');
+  else if (/孕中期|second trimester/i.test(t)) out.push('second trimester pregnancy, clearly visible round baby bump');
+  else if (/孕早期|first trimester/i.test(t)) out.push('early pregnancy, slight baby bump');
+  else if (/孕|怀孕|pregnant/i.test(t)) out.push('pregnant woman with a large baby bump');
+  if (/大肚子|腹部明显隆起|肚子突出|圆肚/i.test(t)) out.push('round protruding belly, obvious pregnant silhouette');
+  // 服装被肚子撑起（否则模型会把衣服画回修身平腹的样子）
+  if (/孕|怀孕|pregnant|肚子|腹/i.test(t)) out.push('the clothing is stretched tight over the belly, fabric pulled by the bump');
+  if (/无妆|素颜|no makeup/i.test(t)) out.push('bare face, no makeup, natural skin');
+  if (/年长|变老|衰老/i.test(t)) out.push('visibly older');
+  return out.join(', ');
+}
+
+/**
+ * 从「四格/多格角色设定图」里裁出正面全身那一格，作为造型图的参考图。
+ * 设定图布局（我们自己的生成器）：左 1/3 脸特写、右 2/3 依次是正面/背面/侧脸。
+ * 直接把整张设定图当参考，模型会照抄左边的大头特写 → 生成结果只有一个头像。
+ * @returns {Promise<string|null>} 相对存储路径（可直接作为参考图），失败返回 null
+ */
+async function cropCharacterSheetFrontPanel(db, log, storageLocalPath, imageRef) {
+  try {
+    const sharp = require('sharp');
+    const src = String(imageRef || '').trim();
+    if (!src) return null;
+    const relPath = src.replace(/^https?:\/\/[^/]+\//, '').split('/static/').pop().replace(/^\/+/, '');
+    const abs = require('path').join(storageLocalPath, relPath);
+    if (!require('fs').existsSync(abs)) return null;
+    const meta = await sharp(abs).metadata();
+    const w = meta.width || 0;
+    const h = meta.height || 0;
+    if (!w || !h) return null;
+    // 只有「宽扁」的画幅才认为是多格设定图（我们生成的设定图是 16:9 ≈ 1.78）
+    if (w / h < 1.45) return null;
+    const left = Math.round(w * 0.33);
+    const width = Math.round(w * 0.30);
+    const outRel = relPath.replace(/(\.[a-z]+)$/i, '_frontpanel$1');
+    const outAbs = require('path').join(storageLocalPath, outRel);
+    await sharp(abs).extract({ left, top: 0, width, height: h }).toFile(outAbs);
+    return outRel;
+  } catch (err) {
+    if (log) log.warn('[造型图] 设定图裁切失败（继续用整张图作参考）', { error: err.message });
+    return null;
+  }
+}
+
+async function generateCharacterLookImage(db, log, cfg, characterId, lookId, modelName, style, resolution) {
+  const ch = db
+    .prepare('SELECT id, drama_id, name, appearance, identity_anchors, negative_prompt, image_url, local_path FROM characters WHERE id = ? AND deleted_at IS NULL')
+    .get(Number(characterId));
+  if (!ch) return { ok: false, error: 'character not found' };
+
+  const look = require('./characterLookService').getById(db, lookId);
+  if (!look || Number(look.character_id) !== Number(ch.id)) return { ok: false, error: '造型不存在' };
+  const costumeText = String(look.costume_text || '').trim();
+  if (!costumeText) return { ok: false, error: '请先填写造型的服装/体型描述，再生成造型图' };
+
+  const drama = db.prepare('SELECT style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(ch.drama_id);
+  if (!drama) return { ok: false, error: 'unauthorized' };
+
+  let mergedCfg = mergeCfgStyleWithDrama(cfg, drama);
+  mergedCfg = applyStyleOverrideToCfg(mergedCfg, style);
+
+  let anchors = null;
+  try {
+    anchors = ch.identity_anchors ? JSON.parse(ch.identity_anchors) : null;
+  } catch (_) {}
+  const identity = require('./framePromptService').buildCharacterAnchorText(ch.name, anchors, ch.appearance);
+
+  const styleEn = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
+  const styleZh = (mergedCfg.style.default_style_zh || '').trim();
+  const styleLine = styleEn ? `Art style: ${styleEn}.` : (styleZh ? `画风：${styleZh}` : '');
+
+  // 模型能力检查：纯文生图工作流会静默忽略参考图 → 造型图脸必然对不上，直接拦住并给出建议
+  // 注意：comfyui 判定要看**图片 AI 配置**（cfg 是服务端配置，provider 不是 comfyui）
+  let imageCfg = null;
+  try {
+    imageCfg = imageClient.getDefaultImageConfig(db, modelName || undefined);
+  } catch (_) {}
+  const isComfy = String(imageCfg?.provider || '').toLowerCase().includes('comfy')
+    || String(imageCfg?.api_protocol || '').toLowerCase() === 'comfyui';
+  // 选出真正可用的模型：
+  // 纯文生图工作流吃不到参考图（脸对不上、也不听"全身"指令），若实例上有「换装/一致性」类
+  // 参考图工作流且健康，则自动改用，保证"锁脸 + 全身"。
+  // 造型图固定走「换装/一致性」工作流（默认 D19）：它对参考图 + 全身构图的遵循度最好
+  let effectiveModel = modelName || '';
+  let lookWarning = '';
+  const lookWf = isComfy ? pickLookWorkflow(db, modelName) : '';
+  if (isComfy) {
+    const selectedOk = effectiveModel && comfyWorkflowSupportsReference(db, effectiveModel);
+    if (!selectedOk) {
+      if (lookWf) {
+        if (effectiveModel && effectiveModel !== lookWf) {
+          lookWarning = `造型图统一使用「${lookWf}」（锁脸 + 全身）；已忽略模型「${effectiveModel}」`;
+          log.info('[造型图] 改用固定造型工作流', { requested: effectiveModel, use: lookWf });
+        }
+        effectiveModel = lookWf;
+      } else if (!effectiveModel) {
+        lookWarning = '未找到可用的「换装/一致性」工作流，造型图将按默认文生图模型生成，脸部可能与原角色有差异。';
+      } else {
+        lookWarning = `当前模型「${effectiveModel}」不能读取参考图 → 造型图的脸会和原角色有差异。`
+          + '建议改用「换装/一致性」类工作流，或用「用角色主图」手动指定造型图。';
+      }
+    }
+  }
+
+  // 最终工作流是否真能吃参考图（自动切换后要重新判定；不能再拿 lookWarning 当开关）
+  const refsUsable = isComfy ? comfyWorkflowSupportsReference(db, effectiveModel) : true;
+
+  // 工作流需要的参考图槽位数（如换装工作流要 2 张：人物 + 服装参考）
+  let requiredRefs = 0;
+  try {
+    const wfRow = require('./comfyuiWorkflow').findWorkflowByName(db, effectiveModel);
+    const b = wfRow && wfRow.bindings ? JSON.parse(wfRow.bindings) : {};
+    requiredRefs = Array.isArray(b.reference_images) ? b.reference_images.length : 0;
+  } catch (_) {}
+
+  const wantsBareFace = /无妆|素颜|不化妆|裸妆|no makeup|bare face/i.test(costumeText);
+  const identityForPrompt = wantsBareFace ? stripMakeupFromIdentity(identity) : identity;
+
+  const gender = detectGenderFromDescription(String(ch.appearance || '') + ' ' + identityForPrompt);
+  // 短标签比整句更有效（SDXL 系常忽略 "Male character only: ..." 这种句子）
+  const genderTags = gender === 'MALE'
+    ? 'adult male, man, masculine build, flat chest, no makeup, short hair'
+    : gender === 'FEMALE'
+      ? 'adult female, woman, feminine build, long hair'
+      : '';
+  const genderLine = gender === 'MALE'
+    ? 'Male character only: masculine build and facial features.'
+    : gender === 'FEMALE'
+      ? 'Female character only: feminine build and facial features.'
+      : '';
+
+  // 造型图：单人全身参考照（中英双语构图 + 性别短标签；实测本地 t2i 工作流对构图指令遵循度有限，
+  // 出不来全身时建议手动指定造型图，或改用支持参考图/换装的模型）
+  const bodyHints = bodyStateHints(costumeText);
+  const bodyChange = BODY_CHANGE_HINT.test(costumeText);
+
+  const prompt = [
+    genderTags,
+    `造型（最高优先级）：${costumeText}`,
+    bodyHints ? `Body state: ${bodyHints}.` : '',
+    wantsBareFace ? 'Bare face: no makeup, no lipstick, natural pale lips, bare skin.' : '',
+    identityForPrompt,
+    // 造型没写衣服时，沿用角色原有服装（否则模型会自由换装）
+    (!CLOTHING_HINT.test(costumeText) && extractClothingFromAppearance(ch.appearance))
+      ? `服装（沿用角色设定，不要更换款式）：${extractClothingFromAppearance(ch.appearance)}`
+      : '',
+    // 鞋：角色设定里没写鞋时兜底，避免出赤脚（全身照常见翻车点）
+    (!/鞋|靴|shoe|boot|heel/i.test(costumeText + ' ' + String(ch.appearance || '')))
+      ? '鞋：与造型相配的深色皮鞋 / 高跟鞋，双脚完整入画，穿鞋而非赤脚（shoes on, no bare feet）。'
+      : '',
+    // 孕肚造型：正面直拍会看不出肚子，自动改用 3/4 侧前视角（造型里写了「正面」则让位）
+    (/孕|怀孕|pregnant|大肚子|腹部明显隆起/i.test(costumeText) && !/正面|正脸|front view/i.test(costumeText))
+      ? '视角：3/4 侧前角度（slightly turned），使孕肚侧轮廓可见，保持全身入画。'
+      : '',
+    genderLine,
+    '全身照 / FULL BODY SHOT, full length photograph: 从头顶到脚底完整入画，双脚可见、不裁脚，正面直立，双臂自然下垂，中性表情，纯色无缝背景，均匀柔光，摄影棚级全身参考照。',
+    '体型与身体状态严格按「造型」描述呈现（如怀孕、受伤包扎、年龄变化等）。',
+    styleLine,
+  ].filter(Boolean).join('\n\n');
+
+  // 尺寸：全身参考照用竖向 3:4（项目是竖屏时跟随项目画幅），比 16:9 更容易出全身而不是大头照
+  let aspect = '9:16';
+  try {
+    const meta = drama.metadata ? (typeof drama.metadata === 'string' ? JSON.parse(drama.metadata) : drama.metadata) : null;
+    const projectAspect = meta && meta.aspect_ratio ? String(meta.aspect_ratio) : '';
+    if (projectAspect && /^(9:16|3:4|2:3)$/.test(projectAspect)) aspect = projectAspect;
+  } catch (_) {}
+  const longSide = Number(resolution) > 0 ? Number(resolution) : 1536;
+  const size = require('../utils/imageSizing').sizeFromLongSide(aspect, longSide) || '864x1536';
+
+  const userNeg = buildRoleSheetNegativePrompt(
+    imageClient.resolveAssetUserNegativeForApi(modelName, ch.negative_prompt)
+  );
+  // 构图负面词：防大头照 / 半身 / 裁切
+  let framingNeg = 'close-up, portrait crop, headshot, face only, upper body only, half body, cropped body, cropped head, cropped feet, zoomed in';
+  // 「素颜/无妆」类造型：脸部参考图会带妆，负面词要显式压掉口红与浓妆
+  if (wantsBareFace) {
+    framingNeg += ', makeup, lipstick, red lips, heavy makeup, eyeshadow, blush';
+  }
+  // 体型变化类造型：防止参考图的瘦身形把结果拉回原样
+  if (BODY_CHANGE_HINT.test(costumeText)) {
+    framingNeg += ', slim body, flat belly, skinny, slim waist, flat stomach';
+  }
+  if (!/鞋|靴|shoe|boot|heel/i.test(costumeText + ' ' + String(ch.appearance || ''))) {
+    framingNeg += ', barefoot, bare feet, toes visible';
+  }
+
+  // 参考图集合：1) 裁出的正面全身格（锁全身构图+身份） 2) 原始角色主图（补充细节/服装参考）
+  // 多槽位工作流（如换装要 2 张）必须给不同文件，否则去重后只剩 1 张会失败
+  let charImage = String(ch.local_path || ch.image_url || '').trim();
+  const originalMainImage = String(ch.local_path || ch.image_url || '').trim();
+  const filesBaseUrl = cfg.storage && cfg.storage.base_url ? String(cfg.storage.base_url).replace(/\/$/,'') : '';
+  const storageLocalPath = require('path').isAbsolute(cfg.storage?.local_path)
+    ? cfg.storage.local_path
+    : require('path').join(process.cwd(), cfg.storage?.local_path || './data/storage');
+  if (charImage) {
+    const panel = await cropCharacterSheetFrontPanel(db, log, storageLocalPath, charImage);
+    if (panel) {
+      charImage = panel;
+      log.info('[造型图] 已从设定图裁出正面全身格作为参考图', { character_id: ch.id, ref: panel });
+    }
+  }
+
+  // 组装参考图（去重后仍不足槽位 → 直接报错，别让下游报 "需要 N 张参考图"）
+  const refList = [];
+  const pushRef = (v) => {
+    const t = String(v || '').trim();
+    if (t && !refList.includes(t)) refList.push(t);
+  };
+  if (refsUsable) {
+    if (bodyChange) {
+      // 体型要变 → 只用「脸特写」当身份参考，避免全身参考图把体型拉回原样
+      const faceA = await cropCharacterSheetFacePanel(db, log, storageLocalPath, originalMainImage, 'a');
+      const faceB = await cropCharacterSheetFacePanel(db, log, storageLocalPath, originalMainImage, 'b');
+      if (faceA) {
+        log.info('[造型图] 体型变化造型：改用脸特写作参考图', { character_id: ch.id, faceA, faceB });
+        pushRef(faceA);
+        pushRef(faceB || faceA);
+      } else {
+        pushRef(charImage);
+        pushRef(originalMainImage);
+      }
+    } else {
+      pushRef(charImage);
+      pushRef(originalMainImage);
+    }
+    if (requiredRefs > refList.length) {
+      return {
+        ok: false,
+        error: `工作流「${effectiveModel}」需要 ${requiredRefs} 张参考图，但该角色只有 1 张主图可用。`
+          + '请先用「用角色主图」或上传补充参考图，或换用单图/文生图工作流。',
+      };
+    }
+  }
+
+  const imageGen = imageClient.createAndGenerateImage(db, log, {
+    drama_id: ch.drama_id,
+    character_id: ch.id,
+    prompt,
+    model: effectiveModel || undefined,
+    size,
+    quality: 'standard',
+    provider: 'openai',
+    user_negative_prompt: [userNeg, framingNeg].filter(Boolean).join(', '),
+    reference_image_urls: refList.length ? refList : undefined,
+    files_base_url: filesBaseUrl,
+    storage_local_path: storageLocalPath,
+    // 关键：造型图不覆盖角色主图
+    persist_to_character: false,
+  });
+
+  log.info('[造型图] 已提交生成', { character_id: ch.id, look_id: look.id, image_gen_id: imageGen?.id, size, required_refs: requiredRefs, refs: charImage && !lookWarning ? Math.max(1, requiredRefs) : 0 });
+  return { ok: true, image_generation: imageGen, prompt, warning: lookWarning || undefined };
 }
 
 async function generateCharacterFourViewImage(db, log, cfg, characterId, modelName, style, resolution) {
@@ -541,9 +1054,10 @@ async function generateCharacterFourViewImage(db, log, cfg, characterId, modelNa
   mergedCfg = applyStyleOverrideToCfg(mergedCfg, style);
   let imagePrompt;
 
-  if (charRow.polished_prompt && String(charRow.polished_prompt).trim()) {
-    // 直接使用已保存的提示词（用户可能已编辑过）
-    imagePrompt = String(charRow.polished_prompt).trim();
+  const storedPrompt = String(charRow.polished_prompt || '').trim();
+  // 只有「为空」才自动生成/重建：非空一律用已保存的（可能是用户手改过的，即使是旧版式也不覆盖）
+  if (storedPrompt) {
+    imagePrompt = storedPrompt;
     log.info('[四视图] 使用已保存的 polished_prompt，跳过文字AI', { character_id: characterId });
   } else {
     // 没有预生成提示词，临时生成（与 generateCharacterPromptOnly 同逻辑）
@@ -556,10 +1070,10 @@ async function generateCharacterFourViewImage(db, log, cfg, characterId, modelNa
       appearanceText = charRow.name || '';
     }
 
-    const systemPrompt = promptI18n.getRolePolishPrompt(mergedCfg);
+    const systemPrompt = promptI18n.getRolePolishPrompt(mergedCfg, rolePolishOptions(modelName));
     const userPrompt = `角色名称：${charRow.name}\n\n角色描述：\n${appearanceText}`;
 
-    log.info('[四视图] Step1 开始生成四视图提示词', { character_id: characterId, name: charRow.name });
+    log.info('[四视图] polished_prompt 为空，开始生成四视图提示词', { character_id: characterId, name: charRow.name });
 
     let fourViewDescription;
     try {
@@ -573,9 +1087,7 @@ async function generateCharacterFourViewImage(db, log, cfg, characterId, modelNa
       fourViewDescription = appearanceText;
     }
 
-    const styleEn = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
-    const styleZh = (mergedCfg.style.default_style_zh || '').trim();
-    imagePrompt = buildFourViewImagePrompt(fourViewDescription, styleEn, styleZh);
+    imagePrompt = sanitizeFourViewDescription(fourViewDescription);
 
     // 顺带保存，供下次复用
     try {
@@ -587,7 +1099,17 @@ async function generateCharacterFourViewImage(db, log, cfg, characterId, modelNa
     log.info('[四视图] Step1 完成，开始Step2生图', { character_id: characterId });
   }
 
-  const userNeg = imageClient.resolveAssetUserNegativeForApi(modelName, charRow.negative_prompt);
+  // 交给图片模型前再拼画风/版式/性别/质量词（polished_prompt 里只存分区内容）
+  {
+    const styleEnNow = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
+    const styleZhNow = (mergedCfg.style.default_style_zh || '').trim();
+    imagePrompt = composeFourViewPrompt(imagePrompt, styleEnNow, styleZhNow);
+  }
+
+  // 负面词：资产自定义负面词 + 参考表默认负面词（网格/拼贴/文字/水印等）
+  const userNeg = buildRoleSheetNegativePrompt(
+    imageClient.resolveAssetUserNegativeForApi(modelName, charRow.negative_prompt)
+  );
   // 角色四视图默认 1792x1024；前端给了分辨率档位时按项目画幅等比换算（短边=档位）
   let imageSize = '1792x1024';
   if (resolution) {
@@ -1057,6 +1579,26 @@ async function refreshCharacterJimengMaterialAsset(db, log, cfg, characterId) {
   return { ok: true, seedance2_asset: nextPayload };
 }
 
+/**
+ * 把「四格设定图」裁成造型图：取正面全身那一格，写回 character_looks.image_url。
+ * 前端在设定图生成完成后调用（因为生图是异步的）。
+ */
+async function cropLookFrontPanel(db, log, cfg, lookId, imageRef) {
+  const look = require('./characterLookService').getById(db, lookId);
+  if (!look) return { ok: false, error: '造型不存在' };
+  const src = String(imageRef || look.image_url || '').trim();
+  if (!src) return { ok: false, error: '造型还没有图片' };
+  const storageLocalPath = require('path').isAbsolute(cfg.storage?.local_path)
+    ? cfg.storage.local_path
+    : require('path').join(process.cwd(), cfg.storage?.local_path || './data/storage');
+  const panel = await cropCharacterSheetFrontPanel(db, log, storageLocalPath, src);
+  if (!panel) return { ok: false, error: '这张图不是多格设定图，无法裁出正面全身格' };
+  const updated = require('./characterLookService').update(db, lookId, { image_url: panel });
+  if (!updated.ok) return updated;
+  log.info('[造型图] 已裁出正面全身格并写回造型', { look_id: Number(lookId), cropped: panel });
+  return { ok: true, look: updated.look, cropped: panel };
+}
+
 module.exports = {
   listLibraryItems,
   createLibraryItem,
@@ -1072,8 +1614,22 @@ module.exports = {
   generateCharacterImage,
   batchGenerateCharacterImages,
   generateCharacterFourViewImage,
+  generateCharacterLookImage,
+  cropLookFrontPanel,
+  stripMakeupFromIdentity,
+  extractClothingFromAppearance,
   generateCharacterPromptOnly,
   extractAppearanceFromImage,
   registerCharacterJimengMaterialAsset,
   refreshCharacterJimengMaterialAsset,
+  // 供单测/调试：参考表提示词与负面词拼装
+  buildFourViewImagePrompt,
+  buildRoleSheetNegativePrompt,
+  dedupeQualityFragments,
+  sanitizeFourViewDescription,
+  prefersEnglishDescription,
+  composeFourViewPrompt,
+  isFullAssembledPrompt,
+  isLegacyFourViewPrompt,
+  ROLE_SHEET_NEGATIVE_PROMPT,
 };

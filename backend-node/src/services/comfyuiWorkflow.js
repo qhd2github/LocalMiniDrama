@@ -173,6 +173,45 @@ function applyBindings(workflow, bindings, params) {
   return { prompt, applied, missing };
 }
 
+/**
+ * 尺寸强制注入：有些工作流把 latent 宽高接到了 ResolutionSelector / 数值节点上，
+ * 此时请求里的 size 完全被忽略（实测 T01-Krea2：请求 1280x720，出图 1536x2728 竖图）。
+ * 只覆盖「宽高来源是分辨率/数值节点」的情况；宽高来自 GetImageSize 这类图像尺寸节点的
+ * （如 D19 换装，输出画幅 = 参考图画幅）保持原样，避免破坏参考图 latent。
+ */
+const SIZE_SOURCE_LIKE = /ResolutionSelector|Primitive|IntNode|FloatNode|Int$|Float$/i;
+
+function forceLatentSize(prompt, width, height) {
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return { prompt, applied: [] };
+  const out = clone(prompt);
+  const applied = [];
+  for (const [nodeId, node] of Object.entries(out)) {
+    if (!isPlainObject(node)) continue;
+    if (!LATENT_CLASSES.has(String(node.class_type || ''))) continue;
+    const inputs = isPlainObject(node.inputs) ? node.inputs : (node.inputs = {});
+    const srcW = inputs.width;
+    const srcH = inputs.height;
+    const isLink = Array.isArray(srcW) || Array.isArray(srcH);
+    if (isLink) {
+      const srcId = Array.isArray(srcW) ? String(srcW[0]) : (Array.isArray(srcH) ? String(srcH[0]) : '');
+      const srcNode = out[srcId];
+      const cls = srcNode ? String(srcNode.class_type || '') : '';
+      if (!SIZE_SOURCE_LIKE.test(cls)) continue; // 来源是图像尺寸（GetImageSize 等）→ 不动
+      inputs.width = w;
+      inputs.height = h;
+      applied.push({ field: 'size', node: nodeId, input: 'width/height', value: `${w}x${h}` });
+      continue;
+    }
+    if (srcW == null && srcH == null) continue;
+    inputs.width = w;
+    inputs.height = h;
+    applied.push({ field: 'size', node: nodeId, input: 'width/height', value: `${w}x${h}` });
+  }
+  return { prompt: out, applied };
+}
+
 function titleOf(node) {
   const meta = node && node._meta;
   if (isPlainObject(meta)) return String(meta.title || meta.name || '');
@@ -300,6 +339,10 @@ function buildPrompt(parsed, params, opts = {}) {
   if (result.missing.length > 0) {
     return { ok: false, error: '绑定指向的节点不存在: ' + result.missing.join('、') };
   }
+  // 让请求里的 size 真正生效（工作流自带 ResolutionSelector 时尤其需要）
+  const forced = forceLatentSize(result.prompt, merged.width, merged.height);
+  result.prompt = forced.prompt;
+  if (forced.applied.length) result.applied = [...(result.applied || []), ...forced.applied];
   return {
     ok: true,
     prompt: result.prompt,

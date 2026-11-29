@@ -123,7 +123,7 @@ async function reportComfyPromptProgress(db, log, opts = {}) {
  * @param {{taskId?:string, percent?:number, elapsedMs?:number, force?:boolean}} opts
  */
 function reportComfyPromptPercent(db, log, opts = {}) {
-  const { taskId, elapsedMs = 0, force = false } = opts;
+  const { taskId, elapsedMs = 0, force = false, stage = '', step = null } = opts;
   if (!db || !taskId) return null;
   const percent = Math.max(0, Math.min(95, Math.round(Number(opts.percent) || 0)));
   if (percent <= 0) return null;
@@ -137,7 +137,13 @@ function reportComfyPromptPercent(db, log, opts = {}) {
   if (!force && now - (lastPercentAt.get(key) || 0) < MIN_PERCENT_INTERVAL_MS) return null;
   lastPercentAt.set(key, now);
 
-  const message = messageFor({ state: 'running', percent }, elapsedMs);
+  // 文案带阶段与步数：ComfyUI 采样 4/8（已 2分10秒）
+  const elapsedSec = Math.max(0, Math.round((Number(elapsedMs) || 0) / 1000));
+  const elapsedText = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}分${elapsedSec % 60}秒` : `${elapsedSec}秒`;
+  const stepText = step && step.max > 0 ? ` ${step.value}/${step.max}` : '';
+  const message = stage
+    ? `ComfyUI ${stage}${stepText}（${percent}%，已 ${elapsedText}）`
+    : messageFor({ state: 'running', percent }, elapsedMs);
   try {
     taskService.updateTaskStatus(db, taskId, 'processing', percent, message);
   } catch (_) {
@@ -157,8 +163,8 @@ function watchPromptProgress(db, log, opts = {}) {
   const wsProgress = require('./comfyuiWsProgress');
   return wsProgress.startPromptProgressWatch(config, promptId, {
     log,
-    onPercent: ({ percent }) => {
-      reportComfyPromptPercent(db, log, { taskId, percent, elapsedMs: Date.now() - startedAt });
+    onPercent: ({ percent, stage, step }) => {
+      reportComfyPromptPercent(db, log, { taskId, percent, stage, step, elapsedMs: Date.now() - startedAt });
     },
   });
 }

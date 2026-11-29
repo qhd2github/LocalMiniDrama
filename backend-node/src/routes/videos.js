@@ -1,6 +1,7 @@
 const response = require('../response');
 const videoService = require('../services/videoService');
 const taskService = require('../services/taskService');
+const segmentVideoService = require('../services/segmentVideoService');
 
 function routes(db, log) {
   return {
@@ -71,6 +72,37 @@ function routes(db, log) {
         response.success(res, []);
       } catch (err) {
         log.error('videos episode batch', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    /** 按幕拆分生成：每个子分镜单独出一条 5s 左右的单镜头，尾帧承接，最后拼接 */
+    segmented: async (req, res) => {
+      try {
+        const body = req.body || {};
+        const out = await segmentVideoService.startSegmentedVideo(db, log, req.params.storyboard_id, {
+          model: body.model || null,
+          resolution: body.resolution || null,
+          aspect_ratio: body.aspect_ratio || null,
+          reference_image_urls: body.reference_image_urls || null,
+          first_frame_url: body.first_frame_url || body.image_url || null,
+          provider: body.provider || null,
+          timeout_ms: body.timeout_ms,
+        });
+        if (!out.ok) {
+          if (out.error === 'storyboard not found') return response.notFound(res, '分镜不存在');
+          return response.badRequest(res, out.error);
+        }
+        response.success(res, out);
+      } catch (err) {
+        log.error('videos segmented', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+    listSegments: (req, res) => {
+      try {
+        response.success(res, segmentVideoService.listSegments(db, req.params.storyboard_id));
+      } catch (err) {
+        log.error('videos listSegments', { error: err.message });
         response.internalError(res, err.message);
       }
     },

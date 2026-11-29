@@ -23,6 +23,12 @@ storage:
 # 异步视频任务轮询总超时（分钟）；省略或 ≤0 时默认 30
 video:
   generation_timeout_minutes: 60
+# 分镜节奏档位：loose(从容 10s) / standard(标准 8s) / tight(紧凑 6s) / fast(极快 4s)
+# 影响「分镜生成」的剪辑节奏契约与超长镜头的自动拆分
+storyboard:
+  pace: tight
+  # 单镜硬上限（秒）：短剧一个 beat 只做一个动作，超过就拆成多个分镜
+  max_shot_seconds: 5
 ai:
   default_text_provider: openai
   default_image_provider: openai

@@ -369,6 +369,8 @@ function ensureAllColumns(database) {
     { name: 'engine_config_id',     type: 'INTEGER' },
     { name: 'engine_key',           type: 'TEXT' },
     { name: 'engine_ref',           type: 'TEXT' },
+    { name: 'segment_storyboard_id', type: 'INTEGER' },
+    { name: 'segment_index',        type: 'INTEGER' },
     { name: 'created_at',           type: 'TEXT' },
     { name: 'updated_at',           type: 'TEXT' },
     { name: 'deleted_at',           type: 'TEXT' },

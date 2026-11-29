@@ -225,7 +225,7 @@ const lookService = require('./characterLookService');
     rawStyle && rawStyle !== styleZhGrid ? `MANDATORY ART STYLE: ${rawStyle}.` : rawStyle ? `MANDATORY ART STYLE: ${rawStyle}.` : '',
   ].filter(Boolean).join('\n');
   const styleNote = !styleHeadGrid && rawStyle ? `. Art style: ${rawStyle}` : '';
-  const quadCore = `Create a 2x2 grid storyboard image with EXACTLY 4 equal-sized panels arranged in 2 rows and 2 columns (like a coordinate quadrant layout). Each panel occupies exactly one quadrant of the image. NO borders of any color (black, white, gray), NO dividing lines, NO frames between panels — the 4 panels must be seamlessly adjacent with no gaps or separators${styleNote}.
+  const quadCore = `Create a 2x2 grid storyboard image with EXACTLY 4 equal-sized panels arranged in 2 rows and 2 columns (like a coordinate quadrant layout). Each panel occupies exactly one quadrant of the image, edge-to-edge and seamlessly adjacent (continuous imagery, zero spacing between panels)${styleNote}.
 
 Each panel uses a DIFFERENT camera angle to show the same scene from varied perspectives — this is intentional and required.
 
@@ -237,7 +237,7 @@ BOTTOM ROW (left to right):
 [Panel 3 - bottom-left quadrant, ${QUAD_PANEL_ANGLE_LABELS_EN[2]}, action continuation]: ${key2.prompt}
 [Panel 4 - bottom-right quadrant, ${QUAD_PANEL_ANGLE_LABELS_EN[3]}, final state]: ${last.prompt}
 
-CRITICAL LAYOUT RULES: The image MUST be divided into 4 equal quadrants in a 2x2 grid. Do NOT arrange panels in a single strip. Do NOT add any black or dark borders/frames around the panels. Each panel is self-contained with consistent character appearance and art style. The camera angle MUST visually differ between panels as specified above.`;
+LAYOUT RULES: the image is divided into 4 equal quadrants in a 2x2 grid, edge-to-edge and borderless (panels touch directly, continuous imagery). Each panel is self-contained with consistent character appearance and art style. The camera angle visibly differs between panels as specified above.`;
   const quadPrompt = (styleHeadGrid ? `${styleHeadGrid}\n\n` : '') + quadCore;
   log.info('[四宫格] FINAL IMAGE PROMPT (发送给图片AI):\n' + quadPrompt);
   return quadPrompt;
@@ -300,13 +300,13 @@ async function buildNineGridPrompt(db, log, cfg, storyboardId, model) {
     `${rowNames[r]} (left to right):\n` + cols.map((c) => panelDescs[c]).join('\n')
   ).join('\n\n');
 
-  const nineCore = `Create a 3x3 grid storyboard image with EXACTLY 9 equal-sized panels arranged in 3 rows and 3 columns. Each panel occupies exactly one cell of the 3×3 grid. NO borders of any color (black, white, gray), NO dividing lines, NO frames between panels — all 9 panels must be seamlessly adjacent with no gaps or separators${styleNote}.
+  const nineCore = `Create a 3x3 grid storyboard image with EXACTLY 9 equal-sized panels arranged in 3 rows and 3 columns. Each panel occupies exactly one cell of the 3×3 grid, edge-to-edge and seamlessly adjacent (continuous imagery, zero spacing between panels)${styleNote}.
 
 Each panel uses a DIFFERENT camera angle to show the same scene from varied cinematic perspectives — this is intentional and required.
 
 ${rowBlocks}
 
-CRITICAL LAYOUT RULES: The image MUST be divided into 9 equal cells in a 3×3 grid. Do NOT arrange panels in a single strip. Do NOT add any borders or frames. Each panel is self-contained with consistent character appearance and art style. The camera angle MUST visually differ between panels as specified above.`;
+LAYOUT RULES: the image is divided into 9 equal cells in a 3x3 grid, edge-to-edge and borderless (panels touch directly, continuous imagery). Each panel is self-contained with consistent character appearance and art style. The camera angle visibly differs between panels as specified above.`;
   const ninePrompt = (styleHeadGrid ? `${styleHeadGrid}\n\n` : '') + nineCore;
   log.info('[九宫格] FINAL IMAGE PROMPT (发送给图片AI):\n' + ninePrompt);
   return ninePrompt;
@@ -1421,7 +1421,14 @@ async function processImageGeneration(db, log, imageGenId) {
       files_base_url: filesBaseUrl,
       storage_local_path: storageLocalPath,
       system_prompt: apiSystemPrompt,
-      negative_prompt: row.negative_prompt || undefined,
+      negative_prompt: (() => {
+        const base = String(row.negative_prompt || '').trim();
+        // 宫格/九宫格：把「不要边框/分割线/间隔」交给负面词，而不是写进正向提示词
+        const isGrid = /quad_grid|nine_grid/i.test(String(row.frame_type || ''));
+        if (!isGrid) return base || undefined;
+        const gridNeg = 'borders, black frame, white frame, dividing lines, gutters, gaps between panels, grid lines, panel frames, borders around panels';
+        return base ? `${base}, ${gridNeg}` : gridNeg;
+      })(),
       frame_identity_lock: isFrameIdentityLock,
     });
     log.info('[图生] Step4 图生 API 返回', { id: imageGenId, api_ms: Date.now() - tApi, has_error: !!result.error, elapsed: elapsed() });

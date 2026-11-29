@@ -296,7 +296,19 @@ Sum(T1..TM) MUST equal this shot's JSON "duration" seconds exactly.
 Reference tokens: @图片1 = scene/environment only; @图片2+ = characters in characters[] order; then props if any.
 Dialogue: @图片2 says:"verbatim line" or …嗓音…："line". No speech: end with 无对白。
 Narration: 旁白（画面无声）："verbatim narration"
-Each beat: rich motion picture prose (push in, pull back, rack focus), not a static snapshot caption.`;
+Each beat: rich motion picture prose (push in, pull back, rack focus), not a static snapshot caption.
+
+HARD RULES for beats:
+- ONE action per beat (e.g. "folds the sketch", "tears the paper", "stands and puts on the coat") plus at most ONE camera move.
+  Never pack multiple actions into one beat — split them into more beats instead.
+- DURATIONS MUST FOLLOW CONTENT (never split the total evenly): dialogue ~4.5 chars/second (Chinese), action/description ~12 chars/second
+  (so a 5s beat carries at most ~60 Chinese characters); a simple establishing beat is 3–5s, an emotional beat 4–6s;
+  if the action chain is complex, add another beat instead of stretching one.
+- Body length cap: each beat's prose ≤ beat_seconds × 12 Chinese characters. Never pack 100+ characters into a 5s beat.
+- Transitions must be explicit at the start of the beat: 硬切至 / 甩镜接 / 推出接 / 跟拍接.
+  Never let the model invent fades / black frames / dissolve inside a beat.
+- Except for the last beat, end each beat on a clear, stable frame (e.g. "ends on the clenched fist")
+  so the next beat can continue from it.`;
   }
   return `
 【universal_segment_text — 多子分镜段落格式（与「生成全能提示词」「润色」完全一致）】
@@ -315,6 +327,24 @@ Each beat: rich motion picture prose (push in, pull back, rack focus), not a sta
 - **对白**：有 dialogue 时必须写出原文，格式如 @图片2 的嗓音…："对白原文" 或 @图片2 说："对白原文"；无对白则句末写 **无对白。**
 - **解说**：有 narration 时写在合适子分镜：**旁白（画面无声）："解说原文"**
 - **禁止**：概括式台词（如「他说了一句重要的话」）、@人物N、markdown、SoulLens 段标签
+- **一幕一件事（硬性）**：每个子分镜只写**一个主要动作**（如「对折草图纸」/「撕纸」/「起身披外套」），最多搭配 **1 次机位变化**。
+  禁止在一段里塞多个动作（如「拾起→拼合→抬眼→说出台词→冲出门口」应拆成多段）。
+- **时长按内容分配（硬性）**：每段秒数必须由该段内容决定，**禁止把总时长平均分给各段**：
+  - 台词：约 **4.5 字/秒**（含停顿），台词越长这段越长；
+  - 动作/描写：约 **12 字/秒**（即 5 秒段正文 ≤ 60 字，2 秒段 ≤ 24 字）；
+  - 纯环境/建立镜头 3–5 秒；情绪落点 4–6 秒；动作链复杂就**再拆一段**，而不是把这段拉长。
+- **正文长度上限（硬性，按字数直接卡）**：
+  | 段时长 | 正文上限 |
+  |---|---|
+  | 2 秒 | ≤ 24 字 |
+  | 3 秒 | ≤ 36 字 |
+  | 4 秒 | ≤ 48 字 |
+  | 5 秒 | ≤ 60 字 |
+
+  超过就**拆成更多段**，禁止把 100 字塞进一个 4~5 秒镜头（实测这会让画面在转场处崩掉）。
+- **转场写法（硬性）**：换场/换机位时，段首必须写明确转场词：「硬切至」/「甩镜接」/「推出接」/「跟拍接」；
+  **禁止**让模型在段内自行黑场、闪白、叠化、拉远到空镜。
+- **收势（硬性）**：除最后一段外，段末要写清楚画面停在什么上（如「停在攥紧的拳头上」），便于下一段接续。
 
 范例结构（勿照抄剧情，仅学排版）：
 画面风格和类型: 真人写实, 电影风格, 高清画质, 日本动漫画风
@@ -448,16 +478,28 @@ function getStoryboardUserPromptSuffix(cfg, shotDuration) {
     ? Number(shotDuration)
     : null;
   if (lang === 'en') {
+    const storyboardPaceEn = require('../utils/storyboardPace');
+    const paceProfileEn = storyboardPaceEn.resolvePaceFromCfg(cfg);
     const durationInstruction = durationHint
-      ? `approximately ${durationHint}s per shot (project setting), adjust ±1s based on dialogue length and action complexity`
-      : 'estimate per shot from dialogue length, action complexity, and emotion';
+      ? `average ~${paceProfileEn.avg}s per shot; the project's ${durationHint}s setting is only a ceiling reference`
+      : `average ~${paceProfileEn.avg}s per shot, each between ${paceProfileEn.min}s and ${paceProfileEn.max}s`;
+    const shotLibraryEn = require('../utils/shotLibrary');
+    const maxShotEn = storyboardPaceEn.resolveMaxShotSeconds(cfg);
+    const paceBlockEn = `
+
+[EDIT RHYTHM CONTRACT - HARD RULES] average ~${paceProfileEn.avg}s per shot, max ${maxShotEn}s; one action per shot only; `
+      + `at least ${Math.max(2, Math.round(30 / paceProfileEn.avg))} cuts per 30s; do NOT give every shot the same duration; `
+      + `shot types must alternate (never two identical shot types in a row); at least one close-up and one wide shot per 60s.`;
     return `
 
 **dialogue field**: "Character: \"line\"". Multiple: "A: \"...\" B: \"...\"". Monologue: "(Monologue) content". No dialogue: "".
 
 **scene_id**: Select the most matching background ID from the scene list above, or null if none suitable.
 
-**duration (seconds)**: ${durationInstruction}.
+**duration (seconds)**: ${durationInstruction}.${paceBlockEn}
+
+**SHOT LIBRARY (start every action with one of these type names)**: ${shotLibraryEn.SHOT_TYPES.map((x) => `${x.name}(${x.shotType},${x.minSec}-${x.maxSec}s)`).join(', ')}.
+Each shot: ONE action + ONE camera move + ONE new piece of information; never longer than ${maxShotEn}s.
 
 **Audio rule**: bgm_prompt MUST be an empty string or "No BGM". Do not design background music per shot. Put only diegetic ambience, foley, and voice/timbre details in sound_effect, so audio remains consistent across clips.
 
@@ -468,9 +510,24 @@ function getStoryboardUserPromptSuffix(cfg, shotDuration) {
   if (_sbUserOverride) {
     return '\n\n' + _sbUserOverride + _sbUserLocked;
   }
+  const storyboardPace = require('../utils/storyboardPace');
+  const shotLibrary = require('../utils/shotLibrary');
+  const paceProfile = storyboardPace.resolvePaceFromCfg(cfg);
+  const maxShotSeconds = storyboardPace.resolveMaxShotSeconds(cfg);
+  const paceContract = storyboardPace.buildPaceContract(paceProfile, null, maxShotSeconds);
+  const shotLibraryBlock = [
+    shotLibrary.buildShotRulesPrompt(maxShotSeconds),
+    shotLibrary.buildShotLibraryPrompt(),
+    shotLibrary.buildSceneTemplatePrompt(),
+  ].join('\n\n');
   const durationInstruction = durationHint
-    ? `每镜头约${durationHint}秒（项目配置），综合对话、动作、情绪可适当调整±1秒`
-    : '综合对话、动作、情绪估算每镜时长（秒）';
+    ? `节奏目标：平均每镜约 ${paceProfile.avg} 秒（项目「每镜时长」= ${durationHint}s 仅作上限参考，`
+      + `单镜不得超过 ${paceProfile.max} 秒）；对话/动作多就再拆一镜，不要拉长单镜。`
+    : `节奏目标：平均每镜约 ${paceProfile.avg} 秒，单镜 ${paceProfile.min}~${paceProfile.max} 秒`;
+  const paceBlock = `
+
+${paceContract}
+`;
   return `
 
 【分镜要素】每个分镜聚焦一个叙事节拍（可包含内部多切镜序列），描述要详尽具体：
@@ -498,7 +555,8 @@ function getStoryboardUserPromptSuffix(cfg, shotDuration) {
 
 **dialogue字段说明**：角色名："台词内容"。无对话时填空字符串""。
 **scene_id**：从上方场景列表中选择最匹配的背景ID，如无合适背景则填null。
-**duration时长**：${durationInstruction}。
+**duration时长**：${durationInstruction}${paceBlock}
+${shotLibraryBlock}
 **声音一致性**：所有镜头默认无BGM；若有对白/旁白，sound_effect 必须补充音色与情绪强度，并与动作节奏、环境声保持一致。
 
 【输出格式】请以JSON格式输出，包含 "storyboards" 数组。每个镜头包含：shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, action, dialogue, result, atmosphere, emotion, duration, bgm_prompt, sound_effect, characters（角色ID数组）, props（道具ID数组）, is_primary。**必须只返回纯JSON，不要markdown。**`;
@@ -1555,12 +1613,14 @@ function getPropPolishPrompt(cfg) {
 - 材质、镀层、磨损、刻字（若有）、比例暗示要写具体（可量化词汇：brushed / matte / polished / micro-scratches）；**句子宁少勿多**。
 - **光**：柔和均匀的棚拍光（large softbox, even illumination），仅允许**极轻**的接触阴影以锚定体量，**禁止**戏剧轮廓光、强逆光、体积光、镜头眩光、色散、电影级低 key 高反差。
 
-### 硬性排除
-- 禁止：人物、手、身体任何部分、文字水印、商标（除非剧情指定且为道具本体一部分）、叙事性场景词、**任何专有名词式剧本标签**。${styleZh ? '\n- **画风风格**（仅作用于渲染质感，不改变「单道具 + 纯色底」版式）：' + styleZh : ''}
+### 硬性排除（写进负面词，不要写进正向 prompt）
+- 排除项：人物、手、身体任何部分、文字水印、商标（除非剧情指定且为道具本体一部分）、叙事性场景词、**任何专有名词式剧本标签** —— 这些由系统自动追加到 negative prompt，你只负责正向描述。${styleZh ? '\n- **画风风格**（仅作用于渲染质感，不改变「单道具 + 纯色底」版式）：' + styleZh : ''}
 
 ### 输出格式
 直接输出**一段**英文 prompt（约 **45–90 词**，能更短则更短），不要解释、标题、列表或引号。
-**必须**在同一段内显式包含短语或等价表达：**single prop only**, **seamless solid-color studio backdrop**, **no extra objects**, **no people**, **no hands**, **no environment**；末尾再接画风：${styleEn ? styleEn + ' render style' : 'photorealistic product hero shot'}`;
+**全部使用正向描述**：画面里"有什么"（single prop only、seamless matte solid-color studio backdrop、soft even studio light、true-to-life scale 等）。
+**严禁**在 prompt 里写 no / not / without 这类否定句（例如 no people / no hands / no environment）——这些词会被图像模型当正向词处理，反而生成多余人手/杂物/环境；负面约束由系统自动追加，不需要你写。
+末尾再接画风：${styleEn ? styleEn + ' render style' : 'photorealistic product hero shot'}`;
   }
 
   // 中文版：根据项目「语音」（专业影视中文提示词风格 + 真实尺度铁律 + 次要元素原则）输出中文图生提示词
@@ -1590,7 +1650,9 @@ function getPropPolishPrompt(cfg) {
 
 ### 输出格式
 直接输出**一段**中文提示词（约 **45–90 字**，能更短则更短），不要解释、标题、列表或引号。
-**必须**在同一段内自然包含以下关键约束的中文表述（或等价流畅说法）：单一主体、纯色无缝棚拍背景、无多余物体、无人物、无手、无环境；并融入真实尺度与次要元素要求；末尾再接画风：${styleZh ? styleZh + ' 渲染质感' : '写实产品主图质感'}`;
+**全部使用正向描述**：只写画面里"有什么"（单一主体、纯色无缝棚拍背景、柔和均匀棚拍光、真实尺度等）。
+**严禁**写「无人物 / 无手 / 无杂物 / 无环境」这类否定句——图像模型不执行否定，反而会把这些词当正向内容画出来；负面约束（人物/手/文字水印/桌面/环境等）由系统自动追加，不需要你写。
+末尾再接画风：${styleZh ? styleZh + ' 渲染质感' : '写实产品主图质感'}`;
 }
 
 module.exports = {

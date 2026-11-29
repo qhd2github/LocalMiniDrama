@@ -29,13 +29,36 @@ describe('comfyuiWsProgress.applyWsMessage', () => {
     assert.equal(tracker.percent, 95);
   });
 
-  it('progress_state 用全局 nodes 汇总（更准）', () => {
+  it('progress_state 按节点权重汇总（采样权重最高）', () => {
+    // 节点类型：a=采样器(权重8)、b=VAEDecode(权重2)、c=LoadImage(权重1)
+    const nodeTypes = { a: 'KSampler', b: 'VAEDecode', c: 'LoadImage' };
+    const tracker = wsProgress.createTracker(nodeTypes);
+    const msg = {
+      type: 'progress_state',
+      data: {
+        prompt_id: 'p1',
+        nodes: {
+          a: { value: 4, max: 8, state: 'running' },
+          b: { value: 0, max: 1, state: 'pending' },
+          c: { value: 1, max: 1, state: 'finished' },
+        },
+      },
+    };
+    // 已完成：c(1) + 采样器一半(8*0.5=4) = 5；总权重 8+2+1=11 → ≈45%
+    const out = wsProgress.applyWsMessage(tracker, msg, 'p1');
+    assert.ok(out >= 43 && out <= 47, `got ${out}`);
+    assert.equal(tracker.stage, '采样');
+    assert.deepEqual(tracker.step, { value: 4, max: 8 });
+  });
+
+  it('无 state 的旧版 progress_state 仍能按比例估算（分母含未开始节点）', () => {
     const tracker = wsProgress.createTracker();
     const msg = {
       type: 'progress_state',
       data: { prompt_id: 'p1', nodes: { a: { value: 5, max: 10 }, b: { value: 0, max: 10 }, c: { value: 0, max: 0 } } },
     };
-    assert.equal(wsProgress.applyWsMessage(tracker, msg, 'p1'), 25);
+    // a 完成一半、b 未开始、c 无步数：5 / (10+10) 的一半 = 0.5 → 三个节点等权 → ≈17%
+    assert.equal(wsProgress.applyWsMessage(tracker, msg, 'p1'), 17);
   });
 
   it('过滤其它 prompt_id 的消息', () => {

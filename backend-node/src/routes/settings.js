@@ -29,14 +29,30 @@ function getGenerationSettings(db) {
     const concurrency = settingsService.getGlobalSetting(db, 'pipeline_concurrency', 3);
     const video_concurrency = settingsService.getGlobalSetting(db, 'pipeline_video_concurrency', 3);
     const video_generation_timeout_minutes = resolveVideoGenerationTimeoutMinutes(loadConfig());
-    response.success(res, { concurrency, video_concurrency, video_generation_timeout_minutes });
+    const storyboard_pace = settingsService.getGlobalSetting(
+      db,
+      'storyboard_pace',
+      loadConfig()?.storyboard?.pace || 'tight'
+    );
+    const storyboard_max_shot_seconds = settingsService.getGlobalSetting(
+      db,
+      'storyboard_max_shot_seconds',
+      loadConfig()?.storyboard?.max_shot_seconds || 5
+    );
+    response.success(res, {
+      concurrency,
+      video_concurrency,
+      video_generation_timeout_minutes,
+      storyboard_pace,
+      storyboard_max_shot_seconds,
+    });
   };
 }
 
 /** PUT /settings/generation — 更新生成相关全局设置 */
 function updateGenerationSettings(db) {
   return (req, res) => {
-    const { concurrency, video_concurrency } = req.body || {};
+    const { concurrency, video_concurrency, storyboard_pace, storyboard_max_shot_seconds } = req.body || {};
     if (concurrency !== undefined) {
       const n = Number(concurrency);
       if (!Number.isInteger(n) || n < 1 || n > 20) {
@@ -51,13 +67,36 @@ function updateGenerationSettings(db) {
       }
       settingsService.setGlobalSetting(db, 'pipeline_video_concurrency', n);
     }
+    if (storyboard_pace !== undefined) {
+      const ok = ['loose', 'standard', 'tight', 'fast'].includes(String(storyboard_pace));
+      if (!ok) return response.badRequest(res, '分镜节奏需为 loose / standard / tight / fast');
+      settingsService.setGlobalSetting(db, 'storyboard_pace', String(storyboard_pace));
+    }
+    if (storyboard_max_shot_seconds !== undefined) {
+      const n = Number(storyboard_max_shot_seconds);
+      if (!Number.isFinite(n) || n < 2 || n > 15) {
+        return response.badRequest(res, '单镜上限需为 2-15 秒');
+      }
+      settingsService.setGlobalSetting(db, 'storyboard_max_shot_seconds', n);
+    }
     const saved = settingsService.getGlobalSetting(db, 'pipeline_concurrency', 3);
     const saved_video = settingsService.getGlobalSetting(db, 'pipeline_video_concurrency', 3);
     const video_generation_timeout_minutes = resolveVideoGenerationTimeoutMinutes(loadConfig());
+    const saved_pace = settingsService.getGlobalSetting(
+      db,
+      'storyboard_pace',
+      loadConfig()?.storyboard?.pace || 'tight'
+    );
     response.success(res, {
       concurrency: saved,
       video_concurrency: saved_video,
       video_generation_timeout_minutes,
+      storyboard_pace: saved_pace,
+      storyboard_max_shot_seconds: settingsService.getGlobalSetting(
+        db,
+        'storyboard_max_shot_seconds',
+        loadConfig()?.storyboard?.max_shot_seconds || 5
+      ),
     });
   };
 }

@@ -48,6 +48,45 @@ function replacePictureRefs(text, refCount, warnings) {
   });
 }
 
+/**
+ * 去掉「装饰性引号」：贴纸文字、拟声词（"旧物"、"啪"、"咔"）不是台词。
+ * H3 是音视频联合生成，正文里带引号的短片段很容易被当成台词念出来/对口型。
+ * 只有当引号前 12 个字内出现「说/道/喊/问/答/嗓音/台词/对白/念」时才保留（那是真台词）。
+ */
+const QUOTE_RE = /["“]([^"”\n]{1,8})["”]/g;
+const SPEAK_BEFORE_RE = /(?:说|道|喊|问|答|骂|吼|念|嘟囔|低语|嗓音|台词|对白|旁白)\s*[:：]?\s*$/;
+
+function stripDecorativeQuotes(text) {
+  return String(text || '').replace(QUOTE_RE, (m, inner, offset, whole) => {
+    const before = String(whole).slice(Math.max(0, offset - 14), offset);
+    if (SPEAK_BEFORE_RE.test(before)) return m; // 真台词，保留
+    return inner; // 装饰性引号 → 去掉引号
+  });
+}
+
+/**
+ * 音频约束：没有对白时必须明确「不要人声」，否则 H3 会自己加点说话/念白。
+ */
+function defaultSoundscape(hasDialogue) {
+  return hasDialogue
+    ? '仅保留台词人声与现场环境声、动作音效；不要旁白、不要额外配音、不要念出画面文字'
+    : '仅保留现场环境声与动作音效（Foley）；不要人声、不要旁白、不要念白、不要念出画面中的任何文字';
+}
+
+const INLINE_SPEAK_RE = /((?:说|道|问|答|喊|吼|念|低语|嘟囔|嗓音|骂道|问道|喊道)\s*[:：]?\s*)["“]([^"”]{1,200})["”]/g;
+
+/** 行内台词（他低声说："…"）→ 包成 <d>[Chinese] …</d>，H3 才知道这句要念出来 */
+function wrapInlineDialogue(line) {
+  const text = String(line || '');
+  if (!INLINE_SPEAK_RE.test(text)) return text;
+  INLINE_SPEAK_RE.lastIndex = 0;
+  return text.replace(INLINE_SPEAK_RE, (m, prefix, inner) => {
+    const raw = String(inner || '').trim();
+    if (!raw) return m;
+    return `${prefix}<d>[Chinese] ${raw}</d>`;
+  });
+}
+
 function wrapDialogue(line) {
   const m = String(line).match(DIALOGUE_RE);
   if (!m) return line;
@@ -127,11 +166,11 @@ function toH3PromptJson(text, opts = {}) {
       // 时间码是「该镜头的起始时间」：先标注，再累加时长
       const head = `[Shot ${shotIndex}] At ${timecode(cursorSec)}`;
       if (durSec && durSec > 0) cursorSec += durSec;
-      const textPart = wrapDialogue(content);
+      const textPart = wrapDialogue(wrapInlineDialogue(stripDecorativeQuotes(content)));
       out.push(`${head}${textPart ? `, ${textPart}` : ''}`);
       continue;
     }
-    out.push(wrapDialogue(trimmed));
+    out.push(wrapDialogue(wrapInlineDialogue(stripDecorativeQuotes(trimmed))));
   }
   body = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
@@ -169,7 +208,7 @@ function toH3PromptJson(text, opts = {}) {
     summary,
     retention_analysis: retentionAnalysis,
     detailed_description: body,
-    overall_soundscape: soundscape,
+    overall_soundscape: soundscape || defaultSoundscape(/<d>/.test(body)),
     non_diegetic_music: 'N/A',
   };
   return {
@@ -190,6 +229,9 @@ function extractRefIndexes(text) {
 
 module.exports = {
   toH3PromptJson,
+  stripDecorativeQuotes,
+  wrapInlineDialogue,
+  defaultSoundscape,
   extractRefIndexes,
   timecode,
   replacePictureRefs,

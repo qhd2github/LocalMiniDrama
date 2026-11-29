@@ -1665,8 +1665,17 @@ async function callImageApi(db, log, opts) {
   // 不受 ai_service_configs.model 列表限制（否则没列进列表的模型会被静默替换成第一个）。
   if (protocol === 'comfyui' && requestedModel) {
     const wf = require('./comfyuiWorkflow').findWorkflowByName(db, requestedModel);
-    if (wf) model = requestedModel;
-    else log.warn('[图生] 请求的 ComfyUI 工作流未注册，将回退到配置默认模型', { requested: requestedModel, model });
+    if (wf) {
+      model = requestedModel;
+    } else {
+      // 以前这里静默回退到默认模型：选的工作流没注册时，会用另一个模型出图（
+      // 实测选了 Krea2 却跑了 juggernaut-XL，中文提示词直接被无视，出完全无关的画面）。
+      // 现在直接报错，让用户知道要重新选模型 / 重新同步工作流。
+      log.error('[图生] 请求的 ComfyUI 工作流未注册', { requested: requestedModel });
+      return {
+        error: `工作流「${requestedModel}」未注册（可能已删除或改名），请到「AI 配置」重新同步工作流，或换一个模型再生成。`,
+      };
+    }
   }
   if (requestedModel && model && requestedModel !== model) {
     log.warn('[图生] 模型被替换（不在该配置的模型列表内）', { requested: requestedModel, resolved: model });
@@ -2060,11 +2069,7 @@ function createAndGenerateImage(db, log, opts) {
             local_path: localPath,
           });
           db.prepare('UPDATE characters SET image_url = ?, local_path = ?, extra_images = ?, updated_at = ? WHERE id = ?').run(
-            persistedImageUrl,
-            localPath,
-            extraJson,
-            now2,
-            charIdNum
+            persistedImageUrl, localPath, extraJson, now2, charIdNum
           );
         } catch (e) {
           if ((e.message || '').includes('local_path') || (e.message || '').includes('extra_images')) {

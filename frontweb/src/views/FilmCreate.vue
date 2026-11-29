@@ -591,7 +591,7 @@
                   </div>
                   <div class="asset-cover-wrap">
                     <div
-                      class="asset-cover"
+                      class="asset-cover asset-cover--portrait"
                       :class="{ 'asset-cover--clickable': hasAssetImage(char), 'asset-cover--dragover': dragOverResourceKey === 'char-' + char.id }"
                       role="button"
                       tabindex="0"
@@ -665,7 +665,7 @@
                 </el-select>
               </div>
               <div class="prop-gen-mode" style="margin: 8px 0; font-size: 13px;">
-                <el-checkbox v-model="propUseQuadGrid">生成四视图道具（默认单图，纯色无缝背景）</el-checkbox>
+
               </div>
               <div class="asset-list asset-list-two">
                 <div v-for="prop in props" :key="prop.id" class="asset-item asset-item-left-right">
@@ -709,7 +709,7 @@
                   </div>
                   <div class="asset-cover-wrap">
                     <div
-                      class="asset-cover"
+                      class="asset-cover asset-cover--portrait"
                       :class="{ 'asset-cover--clickable': hasAssetImage(prop), 'asset-cover--dragover': dragOverResourceKey === 'prop-' + prop.id }"
                       role="button"
                       tabindex="0"
@@ -733,8 +733,8 @@
                       </div>
                     </div>
                     <div class="asset-cover-actions">
-                      <el-tooltip :content="propUseQuadGrid ? '四视图道具（前/侧/后/顶，纯色无缝背景）' : '单图道具（纯色无缝背景）'" placement="top">
-                        <el-button type="primary" size="small" :loading="generatingPropIds.has(prop.id)" @click="onGeneratePropImage(prop, propUseQuadGrid)">
+                      <el-tooltip content="单图道具（纯色无缝背景）" placement="top">
+                        <el-button type="primary" size="small" :loading="generatingPropIds.has(prop.id)" @click="onGeneratePropImage(prop)">
                           <el-icon v-if="!generatingPropIds.has(prop.id)"><MagicStick /></el-icon>
                           AI 生成
                         </el-button>
@@ -830,7 +830,7 @@
                   </div>
                   <div class="asset-cover-wrap">
                     <div
-                      class="asset-cover"
+                      class="asset-cover asset-cover--landscape"
                       :class="{ 'asset-cover--clickable': hasAssetImage(scene), 'asset-cover--dragover': dragOverResourceKey === 'scene-' + scene.id }"
                       role="button"
                       tabindex="0"
@@ -937,6 +937,22 @@
             >
               <el-option v-for="o in VIDEO_RESOLUTION_OPTIONS" :key="o.value" :label="videoResolutionLabel(o, 15, videoEtaModel)" :value="o.value" />
             </el-select>
+          </label>
+          <span class="sb-config-divider">｜</span>
+          <label class="sb-config-item">
+            <span class="sb-config-label">节奏</span>
+            <el-select
+              :model-value="storyboardPace"
+              size="small"
+              style="width: 110px"
+              @change="onChangeStoryboardPace"
+            >
+              <el-option label="从容（10s/镜）" value="loose" />
+              <el-option label="标准（8s/镜）" value="standard" />
+              <el-option label="紧凑（6s/镜）" value="tight" />
+              <el-option label="极快（4s/镜）" value="fast" />
+            </el-select>
+            <span class="sb-config-hint" title="影响分镜生成的剪辑节奏契约：平均镜头时长、切点密度、景别阶梯">镜头越短切点越密</span>
           </label>
           <span class="sb-config-divider">｜</span>
           <label class="sb-config-item">
@@ -1651,6 +1667,20 @@
                   >
                     生成分镜视频
                   </el-button>
+                  <el-tooltip
+                    v-if="isSbUniversalMode(sb.id)"
+                    content="按幕拆分：每个子分镜单独出片（上一幕尾帧接下一幕首帧），最后拼成一条。多幕一条容易在转场处崩，拆分更稳"
+                    placement="top"
+                  >
+                    <el-button
+                      size="small"
+                      :loading="isSbVideoGenerating(sb.id)"
+                      :disabled="!sbCanSubmitVideo(sb) || isSbVideoGenerating(sb.id)"
+                      @click="onGenerateSbSegmentedVideo(sb)"
+                    >
+                      按幕拆分
+                    </el-button>
+                  </el-tooltip>
                 </template>
               </div>
               <!-- 视频历史条：有多条历史时显示，点击可切换 -->
@@ -3054,6 +3084,28 @@ const currentEpisodeVideoUrl = computed(() => {
   return '/static/' + s.replace(/^\//, '')
 })
 
+const storyboardPace = ref('tight')
+
+async function loadStoryboardPace() {
+  try {
+    const res = await generationSettingsAPI.get()
+    const pace = res?.data?.storyboard_pace
+    if (pace) storyboardPace.value = pace
+  } catch (_) {}
+}
+
+async function onChangeStoryboardPace(val) {
+  const prev = storyboardPace.value
+  storyboardPace.value = val
+  try {
+    await generationSettingsAPI.update({ storyboard_pace: val })
+    ElMessage.success(`分镜节奏已切换为「${({ loose: '从容', standard: '标准', tight: '紧凑', fast: '极快' })[val] || val}」`)
+  } catch (e) {
+    storyboardPace.value = prev
+    ElMessage.error(e?.response?.data?.error?.message || '保存失败')
+  }
+}
+
 const storyboardGenerating = computed(() =>
   isEpisodeExtractRunning(genStore, dramaId.value, currentEpisodeId.value, GEN_RESOURCE.GENERATE_STORYBOARD)
 )
@@ -3251,7 +3303,6 @@ const charactersBlockCollapsed = ref(false)
 const propsBlockCollapsed = ref(false)
 const scenesBlockCollapsed = ref(false)
 const sceneUseQuadGrid = ref(false)
-const propUseQuadGrid = ref(false)  // 道具四视图（与场景四宫格同级选项）
 
 // 分镜行内编辑状态（按 storyboard id 存储）
 // navCollapsed/storyboardMenuExpanded/toggleNav → 已移至 useNavigation composable
@@ -6942,6 +6993,50 @@ async function onRegenerateLayoutDescription(sb) {
   }
 }
 
+async function onGenerateSbSegmentedVideo(sb) {
+  if (!dramaId.value || !sb?.id || !sbCanSubmitVideo(sb)) return
+  const omniRefs = collectSbOmniReferenceAbsoluteUrls(sb)
+  if (!omniRefs.length) {
+    ElMessage.warning('按幕拆分需要参考图（场景/角色/道具），请先补齐')
+    return
+  }
+  generatingSbVideoIds.add(sb.id)
+  const meta = buildSbGenMeta(sb, GEN_RESOURCE.SB_VIDEO, '分镜视频（按幕拆分）')
+  genStore.markRunning(meta)
+  sbVideoErrors.value[sb.id] = ''
+  try {
+    const res = await videosAPI.segmented(sb.id, {
+      model: resolveSelectedModel(storyboardVideoModel.value),
+      resolution: storyboardVideoResolution.value,
+      aspect_ratio: projectAspectRatio.value || '16:9',
+      reference_image_urls: omniRefs,
+      first_frame_url: omniRefs[0] || undefined,
+    })
+    const taskId = res?.task_id
+    const beats = res?.beats || []
+    if (!taskId) {
+      ElMessage.error(res?.error || '提交失败')
+      return
+    }
+    ElMessage.success(`已提交按幕拆分（${beats.length} 幕），生成完成后自动拼接`)
+    const pollRes = await pollTask(taskId, () => loadSingleStoryboardMedia(sb.id), meta)
+    if (pollRes?.status === 'failed') {
+      sbVideoErrors.value[sb.id] = pollRes.error || '按幕拆分生成失败'
+    } else if (pollRes?.status === 'completed') {
+      sbVideoErrors.value[sb.id] = ''
+      ElMessage.success('按幕拆分视频已拼接完成')
+    }
+  } catch (e) {
+    const msg = e?.response?.data?.error?.message || e.message || '提交失败'
+    sbVideoErrors.value[sb.id] = msg
+    ElMessage.error(msg)
+  } finally {
+    generatingSbVideoIds.delete(sb.id)
+    genStore.markDone(meta)
+    await loadSingleStoryboardMedia(sb.id)
+  }
+}
+
 async function onGenerateSbVideo(sb) {
   if (!dramaId.value || !sb?.id || !sbCanSubmitVideo(sb)) return
   const universal = isSbUniversalMode(sb.id)
@@ -8647,6 +8742,7 @@ function applyRouteToStore() {
 }
 
 onMounted(async () => {
+  loadStoryboardPace()
   loadPipelineConcurrency()
   loadEpisodeLooks()
   applyRouteToStore()
@@ -9764,7 +9860,7 @@ html.light .section-title { color: #1e1b4b; }
 .ref-preview-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .ref-upload-hint {
   display: flex;
@@ -9924,16 +10020,23 @@ html.light .section-desc { color: #6b7280; }
   position: relative;
   overflow: hidden;
 }
+/* 画幅约定：人物 / 道具 9:16（竖），场景 16:9（横）——封面跟随，避免竖图被挤成窄条 */
+.asset-cover--portrait {
+  aspect-ratio: 9 / 16;
+}
+.asset-cover--landscape {
+  aspect-ratio: 16 / 9;
+}
 .asset-item-left-right .asset-cover .cover-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .cover-img {
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: cover;
+  object-fit: contain;
 }
 .cover-placeholder {
   width: 100%;
@@ -10087,7 +10190,7 @@ html.light .asset-cover-actions { border-top-color: rgba(139,92,246,0.1); }
   transition: border-color 0.15s;
 }
 .extra-thumb:hover { border-color: #a78bfa; }
-.extra-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.extra-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .extra-thumb-remove {
   position: absolute;
   top: 1px;
@@ -10471,7 +10574,7 @@ html.light .sb-thumb-add-char:hover {
 .sb-thumb-item img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 .sb-thumb-placeholder {
@@ -10782,7 +10885,7 @@ html.light .sb-ctrl-mode-btn.el-button:hover {
 .sb-img-thumb img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 .sb-img-thumb-label {
@@ -10853,7 +10956,7 @@ html.light .char-look-row { border-color: rgba(0, 0, 0, 0.08); }
   align-items: center;
   justify-content: center;
 }
-.char-look-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.char-look-thumb img { width: 100%; height: 100%; object-fit: contain; }
 .char-look-thumb.is-clickable { cursor: zoom-in; }
 .char-look-thumb.is-clickable:hover { outline: 1px solid var(--el-color-primary); }
 .char-look-thumb-empty { font-size: 11px; color: #909399; }
@@ -11357,7 +11460,7 @@ html.light .sb-narration-input :deep(.el-textarea__inner::placeholder) {
 .library-item-cover img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .library-item-placeholder {
   font-size: 0.8rem;

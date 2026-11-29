@@ -235,6 +235,31 @@ function classifySubmitError(body, text) {
   return new ComfyUIError(message, kind, { body: json });
 }
 
+const SUBMIT_META_MAX = 80;
+const submitMetaByPrompt = new Map();
+
+function rememberSubmitMeta(promptId, clientId, prompt) {
+  const nodes = {};
+  for (const [id, node] of Object.entries(prompt || {})) {
+    nodes[id] = String((node && node.class_type) || '');
+  }
+  submitMetaByPrompt.set(String(promptId), { clientId, nodes, at: Date.now() });
+  if (submitMetaByPrompt.size > SUBMIT_META_MAX) {
+    const oldest = [...submitMetaByPrompt.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) submitMetaByPrompt.delete(oldest[0]);
+  }
+}
+
+/** 取提交时用的 clientId 与节点类型（供 WS 进度用） */
+function getSubmitMeta(promptId) {
+  const m = submitMetaByPrompt.get(String(promptId || ''));
+  return m ? { clientId: m.clientId, nodes: m.nodes } : null;
+}
+
+function forgetSubmitMeta(promptId) {
+  submitMetaByPrompt.delete(String(promptId || ''));
+}
+
 async function submitPrompt(config, prompt, opts = {}) {
   if (!prompt || typeof prompt !== 'object') throw new ComfyUIError('prompt 不能为空', 'invalid_config');
   const clientId = opts.clientId || 'lmd-' + Math.random().toString(36).slice(2, 10);
@@ -244,6 +269,9 @@ async function submitPrompt(config, prompt, opts = {}) {
   if (!out.ok) throw classifySubmitError(out.json, out.text);
   const promptId = out.json && out.json.prompt_id;
   if (!promptId) throw new ComfyUIError('ComfyUI 未返回 prompt_id', 'invalid_response', { body: out.json });
+  // 记录 clientId 与节点类型：ComfyUI 只把执行事件推给「提交时用的 client_id」，
+  // 进度条必须用同一个 id 连 /ws，否则永远收不到 progress 事件（之前的百分比一直不动就是这原因）。
+  rememberSubmitMeta(String(promptId), clientId, prompt);
   return {
     prompt_id: String(promptId),
     client_id: clientId,
@@ -469,6 +497,8 @@ async function downloadOutput(config, file, opts = {}) {
 }
 
 module.exports = {
+  getSubmitMeta,
+  forgetSubmitMeta,
   ComfyUIError,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_POLL_INTERVAL_MS,

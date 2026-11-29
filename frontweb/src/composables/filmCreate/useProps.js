@@ -295,14 +295,19 @@ export function useProps(deps) {
     }
   }
 
-  async function onGeneratePropImage(prop, useQuadGrid = false) {
+  async function onGeneratePropImage(prop) {
     prop.errorMsg = ''
     prop.error_msg = ''
     const meta = buildPropImageMeta(prop)
     generatingPropIds.add(prop.id)
     genStore.markRunning(meta)
     try {
-      const res = await propAPI.generateImage(prop.id, resolveSelectedModel(propImageModel.value), getSelectedStyle(), propImageResolution.value)
+      const res = await propAPI.generateImage(
+        prop.id,
+        resolveSelectedModel(propImageModel.value),
+        getSelectedStyle(),
+        propImageResolution.value
+      )
       const taskId = res?.task_id
       if (taskId) {
         const pollRes = await pollTask(taskId, () => loadDrama(), meta)

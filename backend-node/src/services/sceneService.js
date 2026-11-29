@@ -5,25 +5,68 @@ const promptI18n = require('./promptI18n');
 const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
 const { aspectRatioToSize } = require('./imageService');
 
-/** 场景图尺寸：优先按项目画幅（16:9/9:16/1:1…），回退 1792x1024 */
+/** SDXL 系（juggernaut 等）的 CLIP 读不懂中文 → 中文场景描述会被当成噪音（实测出了森林而不是旧公寓客厅） */
+const SDXL_LIKE_MODEL = /(juggernaut|realvis|sdxl|pony|dreamshaper|epicrealism|majicmix|chilloutmix|jibmix|animagine)/i;
+
+function hasChinese(text) {
+  return /[一-鿿]/.test(String(text || ''));
+}
+
+/**
+ * 场景提示词是中文、但选用的图片模型读不懂中文时，先让文本模型翻成英文。
+ * 翻译失败就原样返回（宁可画错也不中断生成）。
+ */
+async function ensurePromptLanguageForModel(db, log, modelName, imagePrompt) {
+  const p = String(imagePrompt || '');
+  if (!hasChinese(p)) return p;
+  // 解析实际会用的模型（前端没传时取图片配置的默认工作流）
+  let effective = String(modelName || '').trim();
+  if (!effective) {
+    try {
+      const c = imageClient.getDefaultImageConfig(db);
+      const list = Array.isArray(c?.model) ? c.model : (c?.model ? [c.model] : []);
+      effective = String(c?.default_model || list[0] || '');
+    } catch (_) {}
+  }
+  // 中文原生友好的模型不翻译（Flux/Qwen/Z-Image/Krea 系都吃中文）
+  const chineseCapable = /(flux|qwen|zimage|z-image|krea|h3|moss|anima|chatglm|doubao|seedream|nano-banana|gpt|dall)/i.test(effective);
+  const needsEnglish = SDXL_LIKE_MODEL.test(effective) || (!chineseCapable && !effective);
+  if (!needsEnglish) return p;
+  try {
+    const translated = await aiClient.generateText(
+      db,
+      log,
+      'text',
+      'Translate the following image generation prompt into natural English. Keep style words, aspect ratios and layout instructions unchanged. Output ONLY the translated prompt, no explanation:\n\n' + p,
+      '',
+      { temperature: 0.1, max_tokens: 1200 }
+    );
+    const out = String(translated || '').trim();
+    if (out && !hasChinese(out)) {
+      log.info('[场景图] 提示词已翻译为英文（当前模型读不懂中文）', { model: effective, len: out.length });
+      return out;
+    }
+    log.warn('[场景图] 英文翻译结果异常，继续用原文', { model: effective });
+    return p;
+  } catch (err) {
+    log.warn('[场景图] 英文翻译失败，继续用原文', { error: err.message });
+    return p;
+  }
+}
+
+/** 场景图尺寸：固定 16:9（画幅约定：人物 / 道具 9:16，场景 16:9） */
+const SCENE_IMAGE_ASPECT = '16:9';
+
 function resolveSceneImageSize(dramaRow, cfg, resolution) {
   try {
-    const meta = dramaRow && dramaRow.metadata
-      ? (typeof dramaRow.metadata === 'string' ? JSON.parse(dramaRow.metadata) : dramaRow.metadata)
-      : null;
     if (resolution) {
-      const sized = require('../utils/imageSizing').sizeFromLongSide(
-        (meta && meta.aspect_ratio) || '16:9',
-        resolution
-      );
+      const sized = require('../utils/imageSizing').sizeFromLongSide(SCENE_IMAGE_ASPECT, resolution);
       if (sized) return sized;
     }
-    if (meta && meta.aspect_ratio) {
-      const size = aspectRatioToSize(meta.aspect_ratio);
-      if (size) return size;
-    }
+    const size = aspectRatioToSize(SCENE_IMAGE_ASPECT);
+    if (size) return size;
   } catch (_) {}
-  return cfg?.style?.default_image_size || '1792x1024';
+  return '2560x1440';
 }
 
 function applySceneStyleOverride(cfg, styleOverride) {
@@ -388,6 +431,8 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
     log.info('[场景四视图] Step1 完成，开始Step2生图', { scene_id: sceneId });
   }
 
+  imagePrompt = await ensurePromptLanguageForModel(db, log, modelName, imagePrompt);
+
   const imageGen = imageClient.createAndGenerateImage(db, log, {
     drama_id: sceneRow.drama_id,
     scene_id: sceneId,
@@ -464,6 +509,8 @@ async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style,
 
     log.info('[场景单图] Step1 完成，开始Step2生图', { scene_id: sceneId });
   }
+
+  imagePrompt = await ensurePromptLanguageForModel(db, log, modelName, imagePrompt);
 
   const imageGen = imageClient.createAndGenerateImage(db, log, {
     drama_id: sceneRow.drama_id,

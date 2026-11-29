@@ -470,15 +470,20 @@ function detectGenderFromDescription(text) {
  * 从角色外貌描述里抽出「服装」那一句（含配饰）。
  * 用途：造型只写体型变化（如怀孕）没写衣服时，沿用角色原有服装，避免模型自由发挥换装。
  */
+/** 服装名词（提取服装 + 判断提示词是否已指定服装都用它） */
+const GARMENT_RE = /(连衣裙|长裙|短裙|裙子|衬衫|衬衣|西装|外套|大衣|风衣|夹克|毛衣|针织|棉袄|棉衣|棉袍|袍|长衫|短衫|布衣|马甲|背心|T恤|卫衣|披肩|斗篷|披风|长裤|短裤|牛仔裤|裤子|裤|鞋|靴|高跟鞋|运动鞋|布鞋|袜|耳饰|项链|腕表|手表|腰带|帽|裙|制服|校服|礼服|婚纱|铠甲|盔甲|dress|skirt|shirt|pants|trousers|suit|coat|jacket|sweater|shoe|boot)/i;
+
 function extractClothingFromAppearance(appearance) {
   const t = String(appearance || '');
   if (!t) return '';
   const parts = t.split(/[，。；,;\n]/).map((x) => x.trim()).filter(Boolean);
-  const hits = parts.filter((seg) =>
-    /(身穿|穿着|身着|衣着|着装|披着|套着|dressed in|wearing)/i.test(seg)
-    || /(连衣裙|长裙|短裙|裙子|衬衫|西装|外套|大衣|风衣|夹克|毛衣|针织|T恤|长裤|短裤|牛仔裤|裤|鞋|高跟鞋|运动鞋|耳饰|项链|腕表|手表|腰带|帽|裙)/.test(seg)
-      && !/(脸|眼|眉|唇|鼻|发|肤色|身材|手|颈)/.test(seg)
-  );
+  const hits = parts.filter((seg) => {
+    // 五官 / 年龄 / 表情 / 体态 段不是服装
+    if (/(脸|眼|眉|唇|鼻|发|肤色|身材|手|颈|表情|年龄|岁|婴儿|褙褓)/.test(seg)) return false;
+    // 「穿厚实棉袄」这种没有「身」字的写法也要认
+    if (/(身穿|穿着|身着|衣着|着装|披着|套着|^穿|dressed in|wearing)/i.test(seg)) return true;
+    return GARMENT_RE.test(seg);
+  });
   return hits.join('，');
 }
 
@@ -687,6 +692,9 @@ async function generateCharacterPromptOnly(db, log, cfg, characterId, modelName,
  */
 const LOOK_IMAGE_PREFERRED_WORKFLOW = 'D19-Flux2Klein9B超强一致换装';
 
+/** 形象画幅约定：人物 / 道具 9:16，场景 16:9 */
+const CHARACTER_IMAGE_ASPECT = '9:16';
+
 /** 找一个可用的「换装/一致性」参考图工作流（优先固定名字，其次按名称模糊匹配） */
 function pickLookWorkflow(db, requested) {
   try {
@@ -733,22 +741,37 @@ function comfyWorkflowSupportsReference(db, modelName) {
 async function cropCharacterSheetFacePanel(db, log, storageLocalPath, imageRef, variant = 'a') {
   try {
     const sharp = require('sharp');
+    const path = require('path');
+    const fs = require('fs');
+    const cropUtil = require('../utils/characterSheetCrop');
     const src = String(imageRef || '').trim();
     if (!src) return null;
     const relPath = src.replace(/^https?:\/\/[^/]+\//, '').split('/static/').pop().replace(/^\/+/, '');
-    const abs = require('path').join(storageLocalPath, relPath);
-    if (!require('fs').existsSync(abs)) return null;
-    const meta = await sharp(abs).metadata();
+    const abs = path.join(storageLocalPath, relPath);
+    if (!fs.existsSync(abs)) return null;
+    const meta = await sharp(fs.readFileSync(abs)).metadata();
     const w = meta.width || 0;
     const h = meta.height || 0;
-    if (!w || !h || w / h < 1.45) return null;
-    const left = Math.round(w * 0.01);
-    const width = Math.round(w * 0.30);
-    const outRel = relPath.replace(/(\.[a-z]+)$/i, `_face_${variant}$1`);
-    const outAbs = require('path').join(storageLocalPath, outRel);
-    // 两个变体差 1px，避免下游按路径去重后只剩 1 张（部分工作流要求 2 个参考槽）
+    if (!w || !h) return null;
+
     const pad = variant === 'b' ? 1 : 0;
-    await sharp(abs).extract({ left, top: 0, width: Math.max(2, width - pad), height: h }).toFile(outAbs);
+    const outRel = relPath.replace(/(\.[a-z]+)$/i, `_face_${variant}$1`);
+    const outAbs = path.join(storageLocalPath, outRel);
+
+    if (w / h >= 1.45) {
+      // 多格设定图：直接取第 1 个面板（脸特写）
+      const panels = await cropUtil.detectPanels(abs);
+      const box = panels.length ? panels[0] : { left: 0, width: Math.round(w * 0.3) };
+      await sharp(fs.readFileSync(abs))
+        .extract({ left: box.left, top: 0, width: Math.max(2, box.width - pad), height: h })
+        .toFile(outAbs);
+      return outRel;
+    }
+    // 单人图（现在主图已是裁好的全身格）：取上方 26% 作为脸/颈参考，避免把身形也锁死
+    const cropH = Math.max(2, Math.round(h * 0.26) - pad);
+    await sharp(fs.readFileSync(abs))
+      .extract({ left: 0, top: 0, width: w, height: Math.min(cropH, h) })
+      .toFile(outAbs);
     return outRel;
   } catch (err) {
     if (log) log.warn('[造型图] 脸特写裁切失败', { error: err.message });
@@ -805,41 +828,65 @@ function bodyStateHints(text) {
  * 直接把整张设定图当参考，模型会照抄左边的大头特写 → 生成结果只有一个头像。
  * @returns {Promise<string|null>} 相对存储路径（可直接作为参考图），失败返回 null
  */
-async function cropCharacterSheetFrontPanel(db, log, storageLocalPath, imageRef) {
+/**
+ * 同一张参考图的「变体」：多槽位工作流（如 D19 要 2 张）不接受重复文件，
+ * 这里裁掉 1px 生成形式上不同的文件，内容与主体完全一致，用作第二槽位。
+ */
+async function makeRefVariant(storageLocalPath, imageRel, suffix = 'v') {
   try {
     const sharp = require('sharp');
-    const src = String(imageRef || '').trim();
-    if (!src) return null;
-    const relPath = src.replace(/^https?:\/\/[^/]+\//, '').split('/static/').pop().replace(/^\/+/, '');
-    const abs = require('path').join(storageLocalPath, relPath);
-    if (!require('fs').existsSync(abs)) return null;
+    const path = require('path');
+    const fs = require('fs');
+    const rel = String(imageRel || '').replace(/^https?:\/\/[^/]+\//, '').split('/static/').pop().replace(/^\/+/, '');
+    if (!rel) return null;
+    const abs = path.join(storageLocalPath, rel);
+    if (!fs.existsSync(abs)) return null;
     const meta = await sharp(abs).metadata();
     const w = meta.width || 0;
     const h = meta.height || 0;
-    if (!w || !h) return null;
-    // 只有「宽扁」的画幅才认为是多格设定图（我们生成的设定图是 16:9 ≈ 1.78）
-    if (w / h < 1.45) return null;
-    const left = Math.round(w * 0.33);
-    const width = Math.round(w * 0.30);
-    const outRel = relPath.replace(/(\.[a-z]+)$/i, '_frontpanel$1');
-    const outAbs = require('path').join(storageLocalPath, outRel);
-    await sharp(abs).extract({ left, top: 0, width, height: h }).toFile(outAbs);
+    if (w < 4 || h < 4) return null;
+    const outRel = rel.replace(/(\.[a-z]+)$/i, `_${suffix}$1`);
+    await sharp(fs.readFileSync(abs))
+      .extract({ left: 0, top: 0, width: w - 1, height: h })
+      .toFile(path.join(storageLocalPath, outRel));
     return outRel;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function cropCharacterSheetFrontPanel(db, log, storageLocalPath, imageRef) {
+  try {
+    const path = require('path');
+    const fs = require('fs');
+    const cropUtil = require('../utils/characterSheetCrop');
+    const src = String(imageRef || '').trim();
+    if (!src) return null;
+    const relPath = src.replace(/^https?:\/\/[^/]+\//, '').split('/static/').pop().replace(/^\/+/, '');
+    const abs = path.join(storageLocalPath, relPath);
+    if (!fs.existsSync(abs)) return null;
+    const cropped = await cropUtil.cropFrontPanel(abs);
+    if (!cropped) return null; // 已经是单图（非设定图）→ 调用方直接用原图
+    return cropUtil.toStorageRel(storageLocalPath, cropped);
   } catch (err) {
     if (log) log.warn('[造型图] 设定图裁切失败（继续用整张图作参考）', { error: err.message });
     return null;
   }
 }
 
-async function generateCharacterLookImage(db, log, cfg, characterId, lookId, modelName, style, resolution) {
+async function generateCharacterLookImage(db, log, cfg, characterId, lookId, modelName, style, resolution, opts = {}) {
   const ch = db
-    .prepare('SELECT id, drama_id, name, appearance, identity_anchors, negative_prompt, image_url, local_path FROM characters WHERE id = ? AND deleted_at IS NULL')
+    .prepare('SELECT id, drama_id, name, appearance, polished_prompt, identity_anchors, negative_prompt, image_url, local_path FROM characters WHERE id = ? AND deleted_at IS NULL')
     .get(Number(characterId));
   if (!ch) return { ok: false, error: 'character not found' };
 
-  const look = require('./characterLookService').getById(db, lookId);
-  if (!look || Number(look.character_id) !== Number(ch.id)) return { ok: false, error: '造型不存在' };
-  const costumeText = String(look.costume_text || '').trim();
+  // opts.costumeText：不绑定造型记录的临时生成（角色「高清正面照」用它 + persistToCharacter）
+  let look = null;
+  if (lookId != null) {
+    look = require('./characterLookService').getById(db, lookId);
+    if (!look || Number(look.character_id) !== Number(ch.id)) return { ok: false, error: '造型不存在' };
+  }
+  const costumeText = String((look && look.costume_text) || opts.costumeText || '').trim();
   if (!costumeText) return { ok: false, error: '请先填写造型的服装/体型描述，再生成造型图' };
 
   const drama = db.prepare('SELECT style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(ch.drama_id);
@@ -948,12 +995,15 @@ async function generateCharacterLookImage(db, log, cfg, characterId, lookId, mod
   ].filter(Boolean).join('\n\n');
 
   // 尺寸：全身参考照用竖向 3:4（项目是竖屏时跟随项目画幅），比 16:9 更容易出全身而不是大头照
-  let aspect = '9:16';
-  try {
-    const meta = drama.metadata ? (typeof drama.metadata === 'string' ? JSON.parse(drama.metadata) : drama.metadata) : null;
-    const projectAspect = meta && meta.aspect_ratio ? String(meta.aspect_ratio) : '';
-    if (projectAspect && /^(9:16|3:4|2:3)$/.test(projectAspect)) aspect = projectAspect;
-  } catch (_) {}
+  // opts.aspect：显式指定画幅（角色「正面照」用 3:4，9:16 太窄、人在画面里太小）
+  let aspect = opts.aspect && /^(9:16|3:4|2:3|1:1)$/.test(String(opts.aspect)) ? String(opts.aspect) : '9:16';
+  if (!opts.aspect) {
+    try {
+      const meta = drama.metadata ? (typeof drama.metadata === 'string' ? JSON.parse(drama.metadata) : drama.metadata) : null;
+      const projectAspect = meta && meta.aspect_ratio ? String(meta.aspect_ratio) : '';
+      if (projectAspect && /^(9:16|3:4|2:3)$/.test(projectAspect)) aspect = projectAspect;
+    } catch (_) {}
+  }
   const longSide = Number(resolution) > 0 ? Number(resolution) : 1536;
   const size = require('../utils/imageSizing').sizeFromLongSide(aspect, longSide) || '864x1536';
 
@@ -962,6 +1012,8 @@ async function generateCharacterLookImage(db, log, cfg, characterId, lookId, mod
   );
   // 构图负面词：防大头照 / 半身 / 裁切
   let framingNeg = 'close-up, portrait crop, headshot, face only, upper body only, half body, cropped body, cropped head, cropped feet, zoomed in';
+  // 防裸体：参考图若是裸图会传染，「服装」没写全时模型也会自行脱衣
+  framingNeg += ', nude, naked, topless, bottomless, bare chest, exposed breasts, exposed nipples, exposed genitals, underwear, lingerie, swimsuit, see-through clothing, shirtless, undressed';
   // 「素颜/无妆」类造型：脸部参考图会带妆，负面词要显式压掉口红与浓妆
   if (wantsBareFace) {
     framingNeg += ', makeup, lipstick, red lips, heavy makeup, eyeshadow, blush';
@@ -1013,6 +1065,25 @@ async function generateCharacterLookImage(db, log, cfg, characterId, lookId, mod
       pushRef(charImage);
       pushRef(originalMainImage);
     }
+    // 输出画幅 ≈ 参考图画幅（见 utils/imagePad.js 注释）→ 先把参考图补边到目标画幅
+    try {
+      const [aw, ah] = String(aspect).split(':').map(Number);
+      const padUtil = require('../utils/imagePad');
+      for (let i = 0; i < refList.length; i += 1) {
+        refList[i] = await padUtil.padImageToAspect(storageLocalPath, refList[i], aw > 0 ? aw : 3, ah > 0 ? ah : 4);
+      }
+    } catch (padErr) {
+      log.warn('[造型图] 参考图补边失败（继续用原图）', { error: padErr.message });
+    }
+
+    // 槽位不够就补变体（同一张图的 1px 裁切副本），避免"只有 1 张主图"直接失败
+    let guard = 0;
+    while (requiredRefs > refList.length && refList.length > 0 && guard < 4) {
+      guard += 1;
+      const variant = await makeRefVariant(storageLocalPath, refList[0], 'v' + guard);
+      if (!variant) break;
+      pushRef(variant);
+    }
     if (requiredRefs > refList.length) {
       return {
         ok: false,
@@ -1034,12 +1105,238 @@ async function generateCharacterLookImage(db, log, cfg, characterId, lookId, mod
     reference_image_urls: refList.length ? refList : undefined,
     files_base_url: filesBaseUrl,
     storage_local_path: storageLocalPath,
-    // 关键：造型图不覆盖角色主图
-    persist_to_character: false,
+    // 造型图不覆盖角色主图；「正面照」显式传 true，用来刷新主图
+    persist_to_character: opts.persistToCharacter === true,
   });
 
-  log.info('[造型图] 已提交生成', { character_id: ch.id, look_id: look.id, image_gen_id: imageGen?.id, size, required_refs: requiredRefs, refs: charImage && !lookWarning ? Math.max(1, requiredRefs) : 0 });
+  log.info(opts.tag === '正面照' ? '[角色正面照] 已提交生成（参考图锁脸）' : '[造型图] 已提交生成', {
+    character_id: ch.id,
+    look_id: look ? look.id : null,
+    image_gen_id: imageGen?.id,
+    size,
+    required_refs: requiredRefs,
+    refs: charImage && !lookWarning ? Math.max(1, requiredRefs) : 0,
+  });
   return { ok: true, image_generation: imageGen, prompt, warning: lookWarning || undefined };
+}
+
+/**
+ * 角色「单张高清正面照」：竖幅、一张、全身正面、纯色无缝背景，直接作为角色主图/参考图。
+ * 走「换装/一致性」工作流（D19）用现有主图锁脸，而不是纯文生图（纯 t2i 会换成另一张脸）。
+ * 不再生成四格设定图 + 裁切。
+ */
+/**
+ * 角色还没有任何图片时的首图生成（纯文生图）。
+ *
+ * 之前这里直接报错「请先上传一张或用 AI 生成」→ 但「AI 生成」走的也是这个接口，
+ * 于是新角色永远生不出第一张图（我先前的逻辑缺陷）。
+ *
+ * 首图没有参考图可锁脸，只能靠文字描述 + 纯文生图工作流；
+ * 之后再用这张图当参考做「正面照 / 造型图」，才进入锁脸链路。
+ */
+function pickTextToImageWorkflow(db, requestedModel) {
+  const wfStore = require('./comfyuiWorkflow');
+  const refSlots = (name) => {
+    const row = wfStore.findWorkflowByName(db, name);
+    if (!row) return null;
+    let bindings = {};
+    try {
+      bindings = row.bindings ? JSON.parse(row.bindings) : {};
+    } catch (_) {}
+    return Array.isArray(bindings.reference_images) ? bindings.reference_images.length : 0;
+  };
+  // 用户选的模型若本身就是纯文生图（不需要参考图），直接用
+  if (requestedModel) {
+    const slots = refSlots(requestedModel);
+    if (slots === 0) return requestedModel;
+  }
+  // 否则挑一个已注册的纯文生图工作流（优先中文友好）
+  for (const cand of ['T01-Krea2文生图超强写实质感', 'juggernaut-xl-t2i']) {
+    if (refSlots(cand) === 0) return cand;
+  }
+  return null;
+}
+
+/**
+ * 从中文外貌描述里抓年龄（「约四五岁」「三十岁上下」「初生婴儿」）
+ * 用途：无参考图时只能靠文字描述，年龄写错会把五岁男童画成成年人。
+ */
+function extractAgeInfo(appearance) {
+  const t = String(appearance || '');
+  const CN = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const CNCH = '[一二两三四五六七八九]';
+  const TEN = '十';
+  const cnNum = (str) => {
+    if (/^[0-9]+$/.test(str)) return Number(str);
+    if (str === TEN) return 10;
+    let m = str.match(new RegExp('^' + TEN + '(' + CNCH + ')?$'));
+    if (m) return 10 + (m[1] ? CN[m[1]] : 0);
+    m = str.match(new RegExp('^(' + CNCH + ')' + TEN + '(' + CNCH + ')?$'));
+    if (m) return CN[m[1]] * 10 + (m[2] ? CN[m[2]] : 0);
+    m = str.match(new RegExp('^(' + CNCH + ')$'));
+    if (m) return CN[m[1]];
+    // 「四五岁」这类区间写法：取平均
+    m = str.match(new RegExp('^(' + CNCH + ')(' + CNCH + ')$'));
+    if (m) return Math.round((CN[m[1]] + CN[m[2]]) / 2);
+    return null;
+  };
+  let age = null;
+  const m = t.match(new RegExp('([0-9]{1,3}|' + TEN + CNCH + '?|' + CNCH + '十?' + CNCH + '?)' + '\\s*岁'));
+  if (m) {
+    let val = cnNum(m[1]);
+    // 「十四五岁」这种写法会先匹配到「四五」，前一字是「十」时补回 10
+    const before = t[m.index - 1] === TEN;
+    if (val != null && before && /^[一二两三四五六七八九]{1,2}$/.test(m[1])) {
+      val = 10 + CN[m[1][0]];
+    }
+    age = val;
+  }
+  if (age == null && /初生|新生儿|婴儿|襁褓/.test(t)) age = 0;
+  if (age == null) return null;
+  const stage = age <= 1 ? 'infant' : age <= 3 ? 'toddler' : age <= 12 ? 'child' : age <= 17 ? 'teen' : age >= 60 ? 'elderly' : 'adult';
+  return { age, stage };
+}
+
+/**
+ * 首图 / 正面照的服装兜底。
+ * 曾经因为服装提取失败（「穿厚实棉袄」这种写法）→ 提示词里一个字都没提衣服 → 直接出裸体图。
+ * 原则：宁可写「穿日常便装」，也绝不能不给衣服。
+ */
+function resolveCharacterClothing(appearance, polishedPrompt) {
+  const direct = extractClothingFromAppearance(appearance);
+  if (direct) return { text: direct, source: 'appearance' };
+  // 退回【基础设定】里的「服装：」行
+  const fromPolished = String(polishedPrompt || '').match(/服装[:：]\s*([^\n【]+)/);
+  if (fromPolished && fromPolished[1].trim() && !/^(沿用|同|见|无|不明)/.test(fromPolished[1].trim())) {
+    return { text: fromPolished[1].trim(), source: 'polished_prompt' };
+  }
+  const t = String(appearance || '');
+  if (/襁褓|婴儿|新生儿|初生/.test(t)) {
+    return { text: '被柔软的棉布襁褓完整包裹，只露出头部', source: 'infant_fallback' };
+  }
+  return { text: '穿着完整得体的日常便装（上衣、长裤、鞋），衣着整齐不暴露', source: 'generic_fallback' };
+}
+
+async function generateCharacterFirstImageFromText(db, log, cfg, ch, modelName, style, resolution) {
+  const imageClient = require('./imageClient');
+  const drama = db.prepare('SELECT style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(ch.drama_id);
+  if (!drama) return { ok: false, error: 'unauthorized' };
+  let mergedCfg = mergeCfgStyleWithDrama(cfg, drama);
+  mergedCfg = applyStyleOverrideToCfg(mergedCfg, style);
+
+  let anchors = null;
+  try {
+    anchors = ch.identity_anchors ? JSON.parse(ch.identity_anchors) : null;
+  } catch (_) {}
+  const identity = require('./framePromptService').buildCharacterAnchorText(ch.name, anchors, ch.appearance);
+  const clothingInfo = resolveCharacterClothing(ch.appearance, ch.polished_prompt);
+  const ageInfo = extractAgeInfo(ch.appearance);
+  const gender = detectGenderFromDescription(String(ch.appearance || '') + ' ' + identity);
+  const ageEn = ageInfo
+    ? ({ infant: 'a baby', toddler: 'a small child', child: 'a child', teen: 'a teenager', adult: 'an adult', elderly: 'an elderly person' })[ageInfo.stage]
+    : '';
+  const genderEn = gender === 'MALE' ? 'male' : gender === 'FEMALE' ? 'female' : '';
+  const personEn = [ageEn, genderEn].filter(Boolean).join(' ');
+  const bodyTags = [
+    personEn ? `one single ${personEn}, correct age proportions` : '',
+    gender === 'MALE' ? 'masculine build, flat chest, no makeup' : '',
+    gender === 'FEMALE' ? 'feminine build' : '',
+    ageInfo && ['infant', 'toddler', 'child'].includes(ageInfo.stage)
+      ? 'child body proportions, chaste, non-sexualized, fully clothed, family friendly'
+      : '',
+  ].filter(Boolean).join(', ');
+  const styleEn = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
+
+  // Flux/Qwen 系（Krea2）对中文服装短语基本无视 → 必须给英文，且放最前面
+  const clothingEn = require('../utils/clothingEn').clothingToEnglish(clothingInfo.text);
+  // 婴儿不能要求「站立全身 + 穿鞋」，否则模型会画成十岁小孩
+  const isInfant = !!(ageInfo && ageInfo.stage === 'infant');
+  const promptLines = isInfant
+    ? [
+      `a newborn baby wrapped snugly in ${clothingEn.en}, only the head and tiny hands visible, lying on a plain seamless light-gray surface`,
+      'close-up of the baby face and upper chest, sharp focus on the face, photorealistic, soft even lighting, natural skin texture, high resolution',
+      'family friendly, chaste, non-sexualized, fully covered by the swaddling blanket',
+      identity,
+      styleEn ? `Art style: ${styleEn}.` : '',
+      'No text, no watermark, no grid, no multiple panels, no other people.',
+    ]
+    : [
+      `the person is fully dressed in ${clothingEn.en}; the outfit covers the shoulders, arms, torso and legs, modest clothing, dressed head to toe`,
+      `FULLY CLOTHED: the person wears ${clothingInfo.text}; clothing covers torso, arms and legs completely, modest outfit, dressed head to toe`,
+      'full body photograph of one single person, standing facing the camera, head to toe visible, feet in shoes, arms hanging naturally, neutral expression, centered in frame',
+      'plain seamless light-gray studio background, soft even lighting, photorealistic, sharp focus, natural skin texture, 85mm lens, high resolution',
+      bodyTags,
+      ageInfo && !isInfant ? `年龄：约${ageInfo.age}岁` : '',
+      identity,
+      styleEn ? `Art style: ${styleEn}.` : '',
+      'No text, no watermark, no grid, no multiple panels, no other people.',
+    ];
+  const prompt = promptLines.filter(Boolean).join(String.fromCharCode(10, 10));
+
+  const longSide = Number(resolution) > 0 ? Number(resolution) : 1536;
+  const [aw, ah] = CHARACTER_IMAGE_ASPECT.split(':').map(Number);
+  const size = require('../utils/imageSizing').sizeFromLongSide(CHARACTER_IMAGE_ASPECT, longSide)
+    || (aw > ah ? '1536x864' : '864x1536');
+  const negative = [
+    imageClient.resolveAssetUserNegativeForApi(modelName, ch.negative_prompt),
+    'close-up, portrait crop, headshot, face only, upper body only, half body, cropped body, cropped feet',
+    'nude, naked, topless, bottomless, bare chest, exposed breasts, exposed nipples, exposed genitals, underwear, lingerie, swimsuit, see-through clothing, undressed, shirtless',
+    '2x2 grid, four panels, multiple panels, collage, split screen, text, watermark',
+  ].filter(Boolean).join(', ');
+
+  const model = pickTextToImageWorkflow(db, modelName);
+  if (!model) {
+    return { ok: false, error: '没有可用的「纯文生图」工作流，无法生成角色首图。请先在「AI 配置」导入一个文生图工作流，或手动上传一张图片。' };
+  }
+
+  const imageGen = imageClient.createAndGenerateImage(db, log, {
+    drama_id: ch.drama_id,
+    character_id: ch.id,
+    prompt,
+    model,
+    size,
+    quality: 'standard',
+    provider: 'openai',
+    user_negative_prompt: negative,
+    persist_to_character: true,
+  });
+  log.info('[角色首图] 无参考图 → 走纯文生图', { character_id: ch.id, model, size, image_gen_id: imageGen && imageGen.id });
+  return {
+    ok: true,
+    image_generation: imageGen,
+    prompt,
+    warning: '该角色还没有图片，本次用纯文生图生成首张正面照（无参考图锁脸）；后续再生成会以这张为参考保持一致。',
+  };
+}
+
+async function generateCharacterFrontImage(db, log, cfg, characterId, modelName, style, resolution) {
+  const ch = db
+    .prepare('SELECT id, drama_id, name, appearance, polished_prompt, identity_anchors, negative_prompt, image_url, local_path FROM characters WHERE id = ? AND deleted_at IS NULL')
+    .get(Number(characterId));
+  if (!ch) return { ok: false, error: 'character not found' };
+  const existing = String(ch.local_path || ch.image_url || '').trim();
+  if (!existing) {
+    // 首图：没有参考图可锁脸，先走纯文生图（否则新角色永远生不出第一张）
+    return generateCharacterFirstImageFromText(db, log, cfg, ch, modelName, style, resolution);
+  }
+  const clothing = extractClothingFromAppearance(ch.appearance);
+  const clothingInfo = resolveCharacterClothing(ch.appearance, ch.polished_prompt);
+  // D19 有参考图，但参考图本身可能是裸图 / 服装缺失 → 正向再压一次（Flux 系无 negative 节点）
+  const clothingEnLine = require('../utils/clothingEn').clothingToEnglish(clothingInfo.text).en;
+  const costumeText = [
+    '保持角色原有五官、脸型、发型、体型完全不变，只换拍摄方式为单张全身正面照。',
+    `The person is fully dressed in ${clothingEnLine}; the outfit covers shoulders, arms, torso and legs.`,
+    clothing ? `服装：${clothing}` : `服装：${clothingInfo.text}（必须完整穿着，上身下身都有布料覆盖，不得裸露）`,
+    '画幅：竖幅单张全身正面照，头顶到脚底完整入画，双脚可见、穿鞋，双臂自然下垂，中性表情。',
+    '背景：纯色无缝影棚背景（浅灰或纯白），柔和均匀光，单人居中，高清细节。',
+  ].join('\n');
+  return generateCharacterLookImage(db, log, cfg, characterId, null, modelName, style, resolution, {
+    costumeText,
+    persistToCharacter: true,
+    tag: '正面照',
+    // 画幅约定：人物 / 道具 9:16，场景 16:9
+    aspect: CHARACTER_IMAGE_ASPECT,
+  });
 }
 
 async function generateCharacterFourViewImage(db, log, cfg, characterId, modelName, style, resolution) {
@@ -1614,6 +1911,12 @@ module.exports = {
   generateCharacterImage,
   batchGenerateCharacterImages,
   generateCharacterFourViewImage,
+  generateCharacterFrontImage,
+  generateCharacterFirstImageFromText,
+  pickTextToImageWorkflow,
+  extractAgeInfo,
+  resolveCharacterClothing,
+  makeRefVariant,
   generateCharacterLookImage,
   cropLookFrontPanel,
   stripMakeupFromIdentity,

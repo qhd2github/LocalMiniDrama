@@ -1064,6 +1064,27 @@ async function processStoryboardGeneration(db, log, cfg, taskId, episodeId, mode
 
     taskService.updateTaskStatus(db, taskId, 'processing', 70, '正在保存分镜头...');
 
+    // ── 节奏体检 / 超长镜头拆分 ─────────────────────────────────────────────
+    // 实测问题：6 个分镜全是 15s，90s 只切 6 刀 → 观感平淡。
+    // 这里按「节奏契约」把明显超长的镜头按动作分句拆开；有增量的场景不拆（镜号已落库，拆了会错位）。
+    try {
+      const storyboardPace = require('../utils/storyboardPace');
+      const profile = storyboardPace.resolvePaceFromCfg(cfg);
+      const allowSplit = !(streamSavedNums && streamSavedNums.size > 0);
+      const rhythm = storyboardPace.normalizeRhythm(storyboards, {
+        pace: profile,
+        allowSplit,
+        maxShotSeconds: storyboardPace.resolveMaxShotSeconds(cfg),
+      });
+      storyboards = rhythm.shots;
+      log.info('[分镜节奏] 体检完成', { task_id: taskId, episode_id: episodeId, allow_split: allowSplit, ...rhythm.report });
+      if (rhythm.report.warnings && rhythm.report.warnings.length) {
+        log.warn('[分镜节奏] 节奏告警', { task_id: taskId, episode_id: episodeId, warnings: rhythm.report.warnings });
+      }
+    } catch (e) {
+      log.warn('[分镜节奏] 归一化失败（沿用原分镜）', { error: e.message });
+    }
+
     // 传入 streamSavedNums：已增量保存的项目直接从 DB 读取，跳过重复 INSERT
     const saved = saveStoryboards(db, log, episodeId, storyboards, cfg, style, streamSavedNums, deriveOpts);
 
@@ -1124,7 +1145,7 @@ async function processStoryboardGeneration(db, log, cfg, taskId, episodeId, mode
 }
 
 function generateStoryboard(db, log, episodeId, model, style, storyboardCount, videoDuration, aspectRatio, includeNarration, universalOmni) {
-  const cfg = loadConfig();
+  let cfg = loadConfig(); // let：稍后会注入 __storyboardPace
   const episode = db.prepare(
     'SELECT id, script_content, description, drama_id FROM episodes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(episodeId));
@@ -1262,6 +1283,21 @@ function generateStoryboard(db, log, episodeId, model, style, storyboardCount, v
   if (wantNarration) {
     userPrompt += promptI18n.getStoryboardNarrationExtraInstructions(cfg);
   }
+
+  // 全局「分镜节奏档位」（设置页 / config.yaml）→ 注入 cfg，供提示词契约与节奏体检共用
+  try {
+    const paceName = require('./settingsService').getGlobalSetting(
+      db,
+      'storyboard_pace',
+      cfg?.storyboard?.pace || 'tight'
+    );
+    const maxShot = require('./settingsService').getGlobalSetting(
+      db,
+      'storyboard_max_shot_seconds',
+      cfg?.storyboard?.max_shot_seconds || 5
+    );
+    cfg = { ...cfg, __storyboardPace: paceName, __storyboardMaxShot: Number(maxShot) || 5 };
+  } catch (_) {}
 
   let systemPrompt = promptI18n.getStoryboardSystemPrompt(cfg);
 

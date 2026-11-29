@@ -12,4 +12,12 @@ export const videosAPI = {
   resumePoll(id) {
     return request.post(`/videos/${id}/resume-poll`)
   },
+  /** 按幕拆分生成：每个子分镜单独出片（尾帧承接），后端串行执行并拼接 */
+  segmented(storyboardId, body) {
+    return request.post(`/videos/storyboard/${storyboardId}/segmented`, body || {})
+  },
+  /** 查询某分镜的分幕生成记录 */
+  listSegments(storyboardId) {
+    return request.get(`/videos/storyboard/${storyboardId}/segments`)
+  },
 }

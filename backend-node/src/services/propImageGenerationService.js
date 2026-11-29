@@ -1,11 +1,13 @@
 // 与 Go PropService.GeneratePropImage + processPropImageGeneration 对齐：道具图片生成
 const path = require('path');
+const fs = require('fs');
 const taskService = require('./taskService');
 const imageClient = require('./imageClient');
 const propService = require('./propService');
 const uploadService = require('./uploadService');
 const storageLayout = require('./storageLayout');
 const { aspectRatioToSize } = require('./imageService');
+const propPrompt = require('../utils/propPrompt');
 
 function appendPrompt(base, extra) {
   const add = (extra || '').toString().trim();
@@ -17,6 +19,18 @@ function appendPrompt(base, extra) {
   if (lowerCurrent.includes(lowerAdd)) return current;
   return current + ', ' + add;
 }
+
+/**
+ * 四视图道具：分别生成「前 / 侧 / 背 / 顶」四张单视角图，再用 sharp 拼成 2×2。
+ * 为什么不直接让模型画 2×2：实测本地 t2i 工作流基本不听版式指令（会出单图或 6 格），
+ * 拼图是确定性的做法，4 次生成也更容易控制单物体与纯色底。
+ */
+const PROP_VIEW_PROMPTS = [
+  { key: 'front', label: '前视', text: 'front view of the object, facing camera straight on' },
+  { key: 'side', label: '侧视', text: 'side profile view of the object, 90 degrees' },
+  { key: 'back', label: '背视', text: 'back view of the object, rear side facing camera' },
+  { key: 'top', label: '顶视', text: 'top-down view of the object, looking straight down from above' },
+];
 
 async function processPropImageGeneration(db, log, taskId, propId, opts) {
   taskService.updateTaskStatus(db, taskId, 'processing', 0, '正在生成图片...');
@@ -59,20 +73,33 @@ async function processPropImageGeneration(db, log, taskId, propId, opts) {
       }
     } catch (_) {}
   }
-  const propRatio = (dramaMeta && dramaMeta.prop_ratio) || cfg?.style?.default_prop_ratio || '';
+  // 画幅约定：人物 / 道具 9:16，场景 16:9（不再跟随项目画幅或 1:1）
+  const PROP_IMAGE_ASPECT = '9:16';
+  const propRatio = PROP_IMAGE_ASPECT;
   if (propRatio) imageSize = aspectRatioToSize(propRatio);
-  if (!imageSize && dramaMeta && dramaMeta.aspect_ratio) imageSize = aspectRatioToSize(dramaMeta.aspect_ratio);
-  if (!imageSize) imageSize = cfg?.style?.default_image_size || '1920x1920';
+  // 单物体 1280 长边已足够（旧默认 1920x1920 既慢又没明显收益）
+  if (!imageSize) {
+    imageSize = require('../utils/imageSizing').sizeFromLongSide(propRatio || '1:1', 1280) || '1280x1280';
+  }
   // 前端给了分辨率档位时，按道具画幅等比换算（短边=档位）
   if (opts && opts.resolution) {
     const sized = require('../utils/imageSizing').sizeFromLongSide(propRatio || (dramaMeta && dramaMeta.aspect_ratio) || '1:1', opts.resolution);
     if (sized) imageSize = sized;
   }
-  const fullPrompt = appendPrompt(String(prop.prompt).trim(), style);
+  // 清洗正向提示词：旧数据里写着 `no people / no hands / no environment`，
+  // 否定词进正向会被模型当正向词吃进去（道具图出现多余手/人物/杂物）。
+  const cleanPropPrompt = propPrompt.sanitizePropPrompt(String(prop.prompt).trim());
+  // 画风去重：prompt 末尾通常已带画风，没必要再追加一次
+  const needStyle = style && !propPrompt.hasStyleTokens(cleanPropPrompt);
+  const fullPrompt = needStyle ? appendPrompt(cleanPropPrompt, style) : cleanPropPrompt;
   // 与角色/场景一致：使用前端「图片生成模型」选择的 model；未传时用 YAML default_image_provider 兜底
   const model = (opts && opts.model) ? String(opts.model).trim() || null : null;
   const preferredProvider = !model && cfg?.ai?.default_image_provider ? cfg.ai.default_image_provider : null;
-  const userNeg = imageClient.resolveAssetUserNegativeForApi(model, prop.negative_prompt);
+  const userNeg = propPrompt.mergePropNegative(
+    imageClient.resolveAssetUserNegativeForApi(model, prop.negative_prompt),
+    (opts && opts.extra_negative) || '',
+    (opts && opts.drop_negative) || []
+  );
 
   let result;
   try {

@@ -43,7 +43,7 @@ style:
   default_prop_ratio: '1:1'
   default_image_size: 1024x1024
 vendor_lock:
-  enabled: true
+  enabled: false
   config_file: ai-configs.json
 image_proxy:
   expire_hours: 2   # 按图床实际 TTL 调整

@@ -53,7 +53,8 @@ function updateTaskResult(db, taskId, result) {
   const now = new Date().toISOString();
   const resultStr = typeof result === 'string' ? result : JSON.stringify(result || {});
   db.prepare(
-    `UPDATE async_tasks SET status = 'completed', progress = 100, result = ?, completed_at = ?, updated_at = ?
+    // 恢复轮询成功的任务可能残留启动时的 orphan 错误文案，完成时必须清掉
+    `UPDATE async_tasks SET status = 'completed', progress = 100, result = ?, error = NULL, completed_at = ?, updated_at = ?
      WHERE id = ?`
   ).run(resultStr, now, now, taskId);
 }

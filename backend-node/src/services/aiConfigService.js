@@ -553,43 +553,49 @@ function applyVendorLock(db, log, cfg) {
   }
 
   // 保存现有 api_key（key: "service_type:provider"）
-  const existing = db.prepare('SELECT service_type, provider, api_key FROM ai_service_configs WHERE deleted_at IS NULL').all();
+  // 含已软删除的行：上一轮同步失败时会先软删再插入，只查未删除的会把 key 丢掉
+  const existing = db
+    .prepare('SELECT service_type, provider, api_key FROM ai_service_configs ORDER BY id')
+    .all();
   const savedKeys = new Map();
   for (const row of existing) {
     savedKeys.set(`${row.service_type}:${row.provider}`, row.api_key);
   }
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE ai_service_configs SET deleted_at = ? WHERE deleted_at IS NULL').run(now);
-
-  for (const item of configs) {
-    const mapKey = `${item.service_type}:${item.provider}`;
-    const apiKey = savedKeys.get(mapKey) ?? item.api_key ?? '';
-    const model = Array.isArray(item.model)
-      ? JSON.stringify(item.model)
-      : item.model ? JSON.stringify([item.model]) : '[]';
-    db.prepare(
-      `INSERT INTO ai_service_configs
-        (service_type, provider, api_protocol, name, base_url, api_key, model, default_model, endpoint, query_endpoint, priority, is_default, is_active, settings, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-    ).run(
-      item.service_type || 'text',
-      item.provider || '',
-      item.api_protocol || '',
-      item.name || '',
-      item.base_url || '',
-      apiKey,
-      model,
-      item.default_model || null,
-      item.endpoint || '',
-      item.query_endpoint || '',
-      item.priority ?? 0,
-      item.is_default ? 1 : 0,
-      item.settings || null,
-      now,
-      now
-    );
-  }
+  const insert = db.prepare(
+    `INSERT INTO ai_service_configs
+      (service_type, provider, api_protocol, name, base_url, api_key, model, default_model, endpoint, query_endpoint, priority, is_default, is_active, settings, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+  );
+  // 整段同步必须原子：中途抛错（如 settings 是对象而没序列化）会留下「已软删 + 只插入一部分」的半成品
+  db.transaction(() => {
+    db.prepare('UPDATE ai_service_configs SET deleted_at = ? WHERE deleted_at IS NULL').run(now);
+    for (const item of configs) {
+      const mapKey = `${item.service_type}:${item.provider}`;
+      const apiKey = savedKeys.get(mapKey) ?? item.api_key ?? '';
+      const model = Array.isArray(item.model)
+        ? JSON.stringify(item.model)
+        : item.model ? JSON.stringify([item.model]) : '[]';
+      insert.run(
+        item.service_type || 'text',
+        item.provider || '',
+        item.api_protocol || '',
+        item.name || '',
+        item.base_url || '',
+        apiKey,
+        model,
+        item.default_model || null,
+        item.endpoint || '',
+        item.query_endpoint || '',
+        item.priority ?? 0,
+        item.is_default ? 1 : 0,
+        settingsToDb(item.settings),
+        now,
+        now
+      );
+    }
+  })();
   for (const item of configs) {
     console.log(`[vendor_lock] loaded: service_type=${item.service_type} provider=${item.provider} api_protocol=${item.api_protocol || '(auto)'} endpoint=${item.endpoint || '(auto)'}`);
   }

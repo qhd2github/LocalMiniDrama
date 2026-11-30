@@ -156,7 +156,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     propRows =
       db
         .prepare(
-          `SELECT p.id, p.name, p.local_path, p.image_url FROM storyboard_props sp
+          `SELECT p.id, p.name, p.description, p.local_path, p.image_url FROM storyboard_props sp
          JOIN props p ON p.id = sp.prop_id AND p.deleted_at IS NULL
          WHERE sp.storyboard_id = ?
          ORDER BY sp.prop_id ASC`
@@ -178,10 +178,11 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
 
   let prevDesc = '(first shot)';
   let nextDesc = '(last shot)';
+  let prevUniversalSegment = '';
   if (sb.episode_id != null && sb.storyboard_number != null) {
     const prevShot = db
       .prepare(
-        'SELECT action, location, time FROM storyboards WHERE episode_id = ? AND storyboard_number < ? AND deleted_at IS NULL ORDER BY storyboard_number DESC LIMIT 1'
+        'SELECT action, location, time, universal_segment_text FROM storyboards WHERE episode_id = ? AND storyboard_number < ? AND deleted_at IS NULL ORDER BY storyboard_number DESC LIMIT 1'
       )
       .get(sb.episode_id, sb.storyboard_number);
     const nextShot = db
@@ -193,6 +194,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       prevDesc =
         (prevShot.action || [prevShot.location, prevShot.time].filter(Boolean).join(' ')).slice(0, 160).trim() ||
         '(first shot)';
+      prevUniversalSegment = String(prevShot.universal_segment_text || '').trim().slice(0, 1200);
     }
     if (nextShot) {
       nextDesc =
@@ -253,6 +255,59 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
         : [
             'CHARACTER_IMAGE_BINDING: 当前无「角色」参考槽位；若出现人物且 @图片1 为场景，勿将人物外貌写在 @图片1。',
           ].join('\n');
+
+  // 服装/道具台账：让文案把服装与道具写进正文，而不是只靠参考图继承
+  const slotTagByName = new Map(slots.filter((s) => s.kind === '角色').map((s) => [s.summary, s.tag]));
+  const wardrobeLines = [];
+  for (const ent of charOrderEntries) {
+    let row = null;
+    try {
+      if (ent.key.startsWith('drama:')) {
+        row = db
+          .prepare('SELECT name, description, appearance FROM characters WHERE id = ? AND deleted_at IS NULL')
+          .get(Number(ent.key.slice(6)));
+      } else if (ent.key.startsWith('lib:')) {
+        row = db
+          .prepare('SELECT name, description FROM character_libraries WHERE id = ? AND deleted_at IS NULL')
+          .get(Number(ent.key.slice(4)));
+      }
+    } catch (_) {}
+    const nm = String(row?.name || ent.nameHint || '').trim();
+    const tag = slotTagByName.get(nm);
+    if (!tag) continue;
+    const lookText = String([row?.appearance, row?.description].filter(Boolean).join('；'))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!lookText) continue;
+    wardrobeLines.push(`${tag}（${nm}）造型/服装: ${lookText.slice(0, 220)}`);
+  }
+
+  const propTagByName = new Map(slots.filter((s) => s.kind === '道具').map((s) => [s.summary, s.tag]));
+  const propDetailLines = [];
+  for (const pr of propRows) {
+    const nm = String(pr?.name || '').trim();
+    const tag = propTagByName.get(nm);
+    const desc = String(pr?.description || '').replace(/\s+/g, ' ').trim();
+    if (!tag || !desc) continue;
+    propDetailLines.push(`${tag}（${nm}）外观: ${desc.slice(0, 200)}`);
+  }
+
+  const wardrobeBlock = wardrobeLines.length
+    ? ['CHARACTER_WARDROBE（角色服装台账；文案里人物首次出现必须逐字写出服装，全集不得换装/改色）:', ...wardrobeLines].join('\n')
+    : '';
+  const propDetailBlock = propDetailLines.length
+    ? ['PROP_DETAIL（道具外观台账；用到该道具的子分镜必须写出这些外观细节）:', ...propDetailLines].join('\n')
+    : '';
+  const prevUniversalBlock = prevUniversalSegment
+    ? ['PREV_UNIVERSAL_SEGMENT（上一镜已提交给视频模型的全能文案；本镜必须从它结尾的画面状态接续）:', prevUniversalSegment].join('\n')
+    : '';
+  const continuityRuleBlock = [
+    'CONTINUITY_AND_WARDROBE_RULE（硬性要求）:',
+    '- 承接：若 PREV_UNIVERSAL_SEGMENT 非空，第一个子分镜必须写成接续上一镜结尾的同一空间、同一站位、同一姿势；除非本镜 LOCATION 与上一镜不同，禁止用「重新起幅/切至新场景」式开场。',
+    '- 服装：人物在本镜首次出现时，按 CHARACTER_WARDROBE 写清服装（颜色+款式，如「藕荷色交领襦裙、月白半臂」）；同一集内不得换装、改色、增减配饰，除非剧本或 CURRENT_UNIVERSAL_SEGMENT 明写换装。',
+    '- 道具：子分镜出现道具时，按 PROP_DETAIL 写清外观（材质/颜色/新旧），并绑定对应 @图片N；不要用泛指词（如「手里的东西」）代替。',
+    '- 上一镜已持有的道具、已完成的动作（如缝到一半的小衣裳）在本镜延续时必须继续持有/延续，不得凭空消失。',
+  ].join('\n');
 
   if (slots.length === 0 && !forceWithoutReferenceImages) {
     return {
@@ -457,6 +512,10 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     imageSlotMapBlock,
     sceneLayoutBlock || null,
     charBindingBlock,
+    wardrobeBlock || null,
+    propDetailBlock || null,
+    prevUniversalBlock || null,
+    continuityRuleBlock,
     styleHintBlock,
     refContract,
     assetLine,

@@ -190,6 +190,93 @@ function routes(db, log) {
       }
     },
 
+    /** 一键接入：给定 ComfyUI 地址 → 创建/更新 image/video/upscale 配置 → 导入实例工作流（同名覆盖） */
+    provision: async (req, res) => {
+      const body = req.body || {};
+      const baseUrl = String(body.base_url || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        return response.badRequest(res, '请填写以 http:// 或 https:// 开头的 ComfyUI 地址');
+      }
+      try {
+        const { loadConfig } = require('../config');
+        if (aiConfigService.getVendorLockStatus(loadConfig()).enabled) {
+          return response.badRequest(res, '当前为厂商锁定模式，不允许新增配置');
+        }
+      } catch (_) {}
+      const apiKey = typeof body.api_key === 'string' ? body.api_key.trim() : undefined;
+      const namePrefix = String(body.name || '').trim() || 'ComfyUI';
+
+      // 1) 先探活，地址错了不要留下半套配置
+      try {
+        await comfyClient.systemStats({ base_url: baseUrl, api_key: apiKey || '' });
+      } catch (err) {
+        return response.badRequest(res, `连不上 ComfyUI（${baseUrl}）：${err.message}`);
+      }
+
+      // 2) 三条配置：已存在同类型 ComfyUI 配置就改 base_url，否则新建
+      const specs = [
+        { service_type: 'image', name: `${namePrefix} 图像` },
+        { service_type: 'video', name: `${namePrefix} 视频` },
+        { service_type: 'upscale', name: `${namePrefix} 超分` },
+      ];
+      const configs = [];
+      try {
+        for (const spec of specs) {
+          const existing = listComfyConfigs(spec.service_type).find((c) => c.service_type === spec.service_type);
+          if (existing) {
+            const patch = { base_url: baseUrl, is_default: true };
+            if (apiKey !== undefined) patch.api_key = apiKey;
+            const updated = aiConfigService.updateConfig(db, log, existing.id, patch);
+            configs.push({ id: updated.id, service_type: spec.service_type, name: updated.name, action: 'updated' });
+          } else {
+            const created = aiConfigService.createConfig(db, log, {
+              service_type: spec.service_type,
+              provider: 'comfyui',
+              api_protocol: 'comfyui',
+              name: spec.name,
+              base_url: baseUrl,
+              api_key: apiKey || '',
+              model: [],
+              is_default: true,
+            });
+            configs.push({ id: created.id, service_type: spec.service_type, name: created.name, action: 'created' });
+          }
+        }
+      } catch (err) {
+        log.error('comfyui provision config', { error: err.message });
+        return response.internalError(res, `写入 AI 配置失败：${err.message}`);
+      }
+      log.info('comfyui provision configs', { base_url: baseUrl, configs: configs.map((c) => `${c.service_type}:${c.action}`) });
+
+      // 3) 导入该实例已保存的工作流（默认覆盖同名）
+      const imageCfg = configs.find((c) => c.service_type === 'image');
+      const cfgRow = aiConfigService.getConfig(db, imageCfg.id);
+      let report = null;
+      try {
+        const svc = require('../services/comfyuiImportService');
+        report = await svc.importFromInstance(db, log, cfgRow, { overwrite: body.overwrite !== false });
+      } catch (err) {
+        log.error('comfyui provision import', { error: err.message, kind: err.kind });
+        return response.badRequest(res, `AI 配置已写入，但导入工作流失败：${err.message}`);
+      }
+      const modelSync = configSync.syncWorkflowModelsToConfigs(db, log, {
+        kinds: ['image', 'video', 'upscale', 'inpaint'],
+      });
+      response.success(res, {
+        base_url: baseUrl,
+        configs,
+        imported: report.imported.length,
+        updated: report.updated.length,
+        skipped: report.skipped.length,
+        total: report.total,
+        skipped_detail: report.skipped.slice(0, 20),
+        health: report.health && typeof report.health === 'object'
+          ? { ok: report.health.ok, missing: report.health.missing, invalid: report.health.invalid }
+          : report.health,
+        models_added: modelSync.added,
+      });
+    },
+
     /** 只构建注入后的 prompt JSON，不提交（调试绑定用） */
     dryRun: (req, res) => {
       try {

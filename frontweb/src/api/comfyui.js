@@ -34,6 +34,10 @@ export const comfyuiAPI = {
   importFromInstance(body) {
     return request.post('/comfyui/workflows/import-instance', body || {})
   },
+  /** 一键接入：按地址创建/更新图像·视频·超分配置并导入该实例的全部工作流（同名覆盖） */
+  provision(body) {
+    return request.post('/comfyui/provision', body || {})
+  },
   systemStats(params) {
     return request.get('/comfyui/instances/system-stats', { params })
   },

@@ -36,6 +36,10 @@
                 <el-icon><MagicStick /></el-icon>
                 一键配置低价 Seedance2
               </el-button>
+              <el-button type="primary" plain @click="openComfyProvision">
+                <el-icon><MagicStick /></el-icon>
+                一键接入 ComfyUI
+              </el-button>
             </div>
             <div class="actions-right">
               <transition name="fade-slide">
@@ -967,6 +971,59 @@ input_reference = (图片文件，可选)</pre>
       </template>
     </el-dialog>
 
+    <!-- 一键接入 ComfyUI：填地址 → 建/改配置 + 导入该实例全部工作流 -->
+    <el-dialog
+      v-model="comfyProvisionVisible"
+      title="一键接入 ComfyUI"
+      width="560px"
+      :close-on-click-modal="false"
+    >
+      <div class="one-key-help">
+        <div class="one-key-section">
+          <div class="one-key-section-title">📋 将自动完成</div>
+          <ul class="one-key-list">
+            <li>创建（或更新）<b>图像 / 视频 / 超分</b> 三条 ComfyUI 配置并设为默认</li>
+            <li>读取该实例 <code>/userdata?dir=workflows</code> 下<b>全部已保存工作流</b>并转为可执行格式</li>
+            <li>同名工作流<b>覆盖</b>，工作流名自动同步进模型下拉</li>
+          </ul>
+          <p class="one-key-note">💡 地址例：<code>http://127.0.0.1:8188</code> 或远端 <code>https://xxx.pod.compshare.cn</code>（不要带 /v1 或结尾路径）</p>
+        </div>
+      </div>
+      <el-form label-width="88px" style="margin-top: 8px">
+        <el-form-item label="ComfyUI 地址" required>
+          <el-input v-model="comfyProvisionUrl" placeholder="http://127.0.0.1:8188" clearable />
+        </el-form-item>
+        <el-form-item label="API Key">
+          <el-input v-model="comfyProvisionKey" placeholder="本地实例通常无需填写" clearable />
+        </el-form-item>
+        <el-form-item label="配置名前缀">
+          <el-input v-model="comfyProvisionName" placeholder="默认 ComfyUI，将生成「ComfyUI 图像 / 视频 / 超分」" clearable />
+        </el-form-item>
+        <el-form-item label="同名覆盖">
+          <el-switch v-model="comfyProvisionOverwrite" />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="comfyProvisionResult"
+        type="success"
+        :closable="false"
+        style="margin-top: 4px"
+      >
+        <template #title>
+          <span>
+            已导入 {{ comfyProvisionResult.imported }} 个、覆盖 {{ comfyProvisionResult.updated }} 个、跳过 {{ comfyProvisionResult.skipped }} 个
+            （共 {{ comfyProvisionResult.total }} 个）；模型列表新增 {{ comfyProvisionResult.models_added }} 项
+          </span>
+        </template>
+      </el-alert>
+      <template #footer>
+        <el-button @click="comfyProvisionVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="comfyProvisionSaving" :disabled="!comfyProvisionUrl.trim()" @click="submitComfyProvision">
+          开始导入{{ comfyProvisionSaving ? '（首次可能需 1-2 分钟）' : '' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- 一键配置通义 -->
     <el-dialog
       v-model="oneKeyTongyiVisible"
@@ -1215,6 +1272,7 @@ import PromptEditor from '@/components/PromptEditor.vue'
 import SceneModelMap from '@/components/SceneModelMap.vue'
 import Sd2AssetManagement from '@/components/Sd2AssetManagement.vue'
 import ComfyWorkflowManager from '@/components/ComfyWorkflowManager.vue'
+import { comfyuiAPI } from '@/api/comfyui'
 
 const activeTab = ref('configs')
 const importFileRef = ref(null)
@@ -1412,6 +1470,52 @@ const oneKeyVolcSaving = ref(false)
 const oneKeyAgnesVisible = ref(false)
 const oneKeyAgnesKey = ref('')
 const oneKeyAgnesSaving = ref(false)
+const comfyProvisionVisible = ref(false)
+const comfyProvisionUrl = ref('')
+const comfyProvisionKey = ref('')
+const comfyProvisionName = ref('')
+const comfyProvisionOverwrite = ref(true)
+const comfyProvisionSaving = ref(false)
+const comfyProvisionResult = ref(null)
+
+function openComfyProvision() {
+  comfyProvisionUrl.value = ''
+  comfyProvisionKey.value = ''
+  comfyProvisionName.value = ''
+  comfyProvisionOverwrite.value = true
+  comfyProvisionResult.value = null
+  comfyProvisionVisible.value = true
+}
+
+async function submitComfyProvision() {
+  const baseUrl = comfyProvisionUrl.value.trim().replace(/\/+$/, '')
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    ElMessage.warning('请填写以 http:// 或 https:// 开头的 ComfyUI 地址')
+    return
+  }
+  comfyProvisionSaving.value = true
+  comfyProvisionResult.value = null
+  try {
+    const res = await comfyuiAPI.provision({
+      base_url: baseUrl,
+      api_key: comfyProvisionKey.value.trim() || undefined,
+      name: comfyProvisionName.value.trim() || undefined,
+      overwrite: comfyProvisionOverwrite.value
+    })
+    const data = res?.data || res || {}
+    comfyProvisionResult.value = data
+    if (data.skipped > 0) {
+      ElMessage.warning(`已接入：导入 ${data.imported}、覆盖 ${data.updated}、跳过 ${data.skipped}`)
+    } else {
+      ElMessage.success(`已接入：导入 ${data.imported}、覆盖 ${data.updated}`)
+    }
+    await loadList()
+  } catch (_) {
+    // 错误已由 request 统一提示
+  } finally {
+    comfyProvisionSaving.value = false
+  }
+}
 
 /** 预设厂商与模型（与参考前端一致） */
 const providerConfigs = {

@@ -68,6 +68,16 @@ export function canUseUniversalOmniVideoApi(cfg) {
   return false
 }
 
+/**
+ * 按「本镜实际选中的模型」判定多图参考能力：
+ * 配置默认模型是 Wan、但下拉选了 H3 时不能误报降级；反之选了 Wan 也不能放过。
+ */
+export function canUseUniversalOmniForSelectedModel(cfg, selectedModel) {
+  if (!cfg) return false
+  const m = String(selectedModel || '').trim()
+  return canUseUniversalOmniVideoApi(m ? { ...cfg, default_model: m } : cfg)
+}
+
 /** 提取全能文案里的 @图片N 序号（去重升序） */
 export function extractUniversalRefIndexes(text) {
   const idx = Array.from(String(text || '').matchAll(/@\s*图\s*片\s*(\d+)/g)).map((m) => Number(m[1]))

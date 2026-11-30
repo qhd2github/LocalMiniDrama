@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  canUseUniversalOmniForSelectedModel,
   canUseUniversalOmniVideoApi,
   checkUniversalRefCount,
   extractUniversalRefIndexes,
@@ -42,6 +43,21 @@ test('ComfyUI + MiniMax H3 默认模型可走全能多图参考', () => {
   assert.equal(canUseUniversalOmniVideoApi({ ...base, model: ['U06-minimax_h3_多图参考生视频V9'] }), true)
   // 非 H3 的 ComfyUI 工作流（Wan）不走 omni 顺序
   assert.equal(canUseUniversalOmniVideoApi({ ...base, default_model: 'G05-图生视频-Wan2.2-LightX2V最强动态' }), false)
+})
+
+test('全能判定以本镜选中的模型为准，不看配置默认模型', () => {
+  const cfg = {
+    provider: 'comfyui',
+    api_protocol: 'comfyui',
+    default_model: 'G05-图生视频-Wan2.2-LightX2V最强动态',
+  }
+  // 下拉选了 H3 → 应走多图参考，不降级
+  assert.equal(canUseUniversalOmniForSelectedModel(cfg, 'U01-minimax_h3多图参考生视频加速版'), true)
+  // 选了 Wan → 应降级
+  assert.equal(canUseUniversalOmniForSelectedModel(cfg, 'G05-图生视频-Wan2.2-LightX2V最强动态'), false)
+  // 没选模型时回落到配置默认模型
+  assert.equal(canUseUniversalOmniForSelectedModel({ ...cfg, default_model: 'U02-minimax_h3_图生视频' }, ''), true)
+  assert.equal(canUseUniversalOmniForSelectedModel(null, 'U01-minimax_h3多图参考生视频加速版'), false)
 })
 
 test('isSeedance2VideoModel rejects 1.x models', () => {

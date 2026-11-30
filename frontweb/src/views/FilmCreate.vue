@@ -7043,7 +7043,12 @@ async function onGenerateSbVideo(sb) {
   let universalOmniApi = universal
   if (universal) {
     const videoCfg = await getActiveVideoAiConfig()
-    if (!canUseUniversalOmniVideoApi(videoCfg)) {
+    // 用「本镜实际提交的模型」判定，而不是配置里的默认模型：下拉选了 H3 就应走多图参考
+    const cfgForOmni = videoCfg
+      ? { ...videoCfg, default_model: resolveSelectedModel(storyboardVideoModel.value) || videoCfg.default_model }
+      : null
+    // 配置读不到（后端重启/请求失败）时不要误报「模型不支持」
+    if (cfgForOmni && !canUseUniversalOmniVideoApi(cfgForOmni)) {
       try {
         await confirmUniversalNonSeedance2Video()
       } catch {

@@ -2852,12 +2852,13 @@
             @图片{{ i + 1 }} {{ r.role === 'environment' ? '场景' : r.role === 'prop' ? '道具' : '角色' }}{{ r.name ? '：' + r.name : '' }}
           </el-tag>
           <el-tag v-if="h3Preview.override" size="small" type="danger">已手工覆盖</el-tag>
+          <el-tag v-else-if="h3Preview.english" size="small" type="success">英文版（默认）</el-tag>
         </div>
         <el-alert
           type="info"
           :closable="false"
           style="margin-bottom: 8px"
-          title="这是真正发给 ComfyUI 的内容（Ref2VA 六段式 / 关键帧三字段）。改完点「保存为覆盖」，该镜以后直接用这段；点「恢复自动」则回到由全能文案自动转换。"
+          title="这是真正发给 ComfyUI 的内容（Ref2VA 六段式 / 关键帧三字段），默认已自动转成官方英文版；改完点「保存为覆盖」，该镜以后直接用这段；点「恢复自动」则回到由全能文案自动生成。""
         />
         <el-input
           v-model="h3PreviewText"
@@ -2872,7 +2873,7 @@
         <el-button @click="showH3PromptDialog = false">关闭</el-button>
         <el-button :loading="h3PreviewLoading" @click="reloadH3Preview">重新生成</el-button>
         <el-button type="warning" plain :loading="h3EnglishLoading" @click="generateEnglishH3Prompt">
-          生成英文版
+          重新生成英文版
         </el-button>
         <el-button :disabled="!h3Preview.override" @click="clearH3Override">恢复自动</el-button>
         <el-button type="primary" :loading="h3OverrideSaving" @click="saveH3Override">保存为覆盖</el-button>

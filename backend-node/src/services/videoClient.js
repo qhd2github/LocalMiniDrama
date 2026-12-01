@@ -4327,7 +4327,42 @@ function h3AspectRatioLabel(aspectRatio) {
  * 预览「最终提交给 ComfyUI 的 H3 提示词」：与真正生成走同一套转换，但不提交任务。
  * @returns {{ok:boolean, mode:string, prompt:string, json?:string, override:string, refs:{role:string,name:string}[], model:string, workflow?:string, error?:string}}
  */
-function buildH3PromptPreview(db, opts = {}) {
+/**
+ * 预览收尾：默认把正文换成英文版（与真实提交一致），并保留中文自动版备查。
+ * opts.english === false 时不做英文化（手动按钮内部用）。
+ */
+async function finalizeH3Preview(db, log, preview, opts = {}) {
+  const out = { ...preview, body_auto: '', sound_auto: '' };
+  if (!preview.ok) return out;
+  if (preview.mode === 'Ref2VA' && preview.json) {
+    try {
+      const j = JSON.parse(preview.json);
+      out.body_auto = j.detailed_description || '';
+      out.sound_auto = j.overall_soundscape || '';
+    } catch (_) {}
+  } else {
+    const p = String(preview.prompt || '');
+    const body = p.match(/integrated_multimodal_description: ([^]*?)(?:\n\noverall_soundscape:|$)/);
+    const sound = p.match(/overall_soundscape: ([^]*?)(?:\n\nnon_diegetic_music:|$)/);
+    out.body_auto = body ? body[1].trim() : p;
+    out.sound_auto = sound ? sound[1].trim() : '';
+  }
+  if (preview.override) return out; // 手工覆盖优先，不烧 LLM
+  if (opts.english === false) return out;
+  const rewritten = await rewriteH3BodyEnglish(db, log, {
+    draftBody: out.body_auto,
+    draftSound: out.sound_auto,
+    durationSec: 0,
+    emptyScene: preview.empty_scene,
+    outdoor: preview.outdoor,
+  });
+  if (!rewritten) return out;
+  const assembled = assembleH3Prompt(preview, rewritten);
+  return { ...out, prompt: assembled.prompt, json: assembled.json || preview.json, english: true };
+}
+
+async function buildH3PromptPreview(db, opts = {}, log = null) {
+  const lg = log || { info() {}, warn() {}, error() {} };
   const h3U = require('./h3UniversalPrompt');
   const workflowStore = require('./comfyuiWorkflow');
   const storyboardId = Number(opts.storyboard_id || opts.storyboardId || 0);
@@ -4385,18 +4420,20 @@ function buildH3PromptPreview(db, opts = {}) {
             });
             return { ok: true, mode: r.mode, promptText: r.prompt, warnings: r.warnings };
           })();
-      return {
+      return finalizeH3Preview(db, lg, {
         ok: out.ok !== false,
         mode: out.mode,
         prompt: out.promptText || out.prompt || '',
         json: out.promptJson || '',
+        empty_scene: !!ctx.emptyScene,
+        outdoor: h3U.looksOutdoor(ctx.location),
         override: ctx.override,
         refs: ctx.roles.map((role, i) => ({ role, name: ctx.names[i] || '' })),
         model,
         workflow: workflowName,
         warnings: out.warnings || [],
         error: out.ok === false ? out.error : undefined,
-      };
+      }, opts);
     }
   } catch (e) {
     return { ok: false, error: e.message };
@@ -4412,18 +4449,20 @@ function buildH3PromptPreview(db, opts = {}) {
     emptyScene: ctx.emptyScene,
     outdoor: h3U.looksOutdoor(ctx.location),
   });
-  return {
+  return finalizeH3Preview(db, lg, {
     ok: out.ok !== false,
     mode: out.mode,
     prompt: out.promptText || '',
     json: out.promptJson || '',
+    empty_scene: !!ctx.emptyScene,
+    outdoor: h3U.looksOutdoor(ctx.location),
     override: ctx.override,
     refs: ctx.roles.map((role, i) => ({ role, name: ctx.names[i] || '' })),
     model,
     workflow: '',
     warnings: out.warnings || [],
     error: out.ok === false ? out.error : undefined,
-  };
+  }, opts);
 }
 
 /**
@@ -4431,22 +4470,32 @@ function buildH3PromptPreview(db, opts = {}) {
  * retention_analysis / 关键帧对齐说明）保持代码生成，避免模型改坏标签与时间戳。
  * @returns {Promise<{ok:boolean, prompt?:string, error?:string}>}
  */
-async function rewriteH3PromptEnglish(db, log, opts = {}) {
+/** 有可用的 text 配置才做英文化（测试/未配置文本模型时直接跳过） */
+function hasTextModel(db) {
+  try {
+    return !!db
+      .prepare("SELECT 1 FROM ai_service_configs WHERE service_type = 'text' AND is_active = 1 AND deleted_at IS NULL LIMIT 1")
+      .get();
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * 用文本模型把 H3 提示词的正文与 soundscape 重写成官方英文。
+ * 只负责这两段；标签/时间戳/说话人/台词由调用方（代码）保证。
+ * @returns {Promise<{body:string, soundscape:string} | null>}
+ */
+async function rewriteH3BodyEnglish(db, log, opts = {}) {
   const h3U = require('./h3UniversalPrompt');
   const aiClient = require('./aiClient');
-  const preview = buildH3PromptPreview(db, {
-    storyboard_id: opts.storyboard_id,
-    model: opts.model,
-    duration: opts.duration,
-    universal_segment_text: opts.universal_segment_text,
-  });
-  if (!preview.ok) return { ok: false, error: preview.error || '生成 H3 提示词失败' };
-
-  const durationSec = Number(opts.duration) > 0 ? Number(opts.duration) : 5;
-  const isRef = preview.mode === 'Ref2VA';
-  const draft = isRef ? (preview.json ? JSON.parse(preview.json) : null) : null;
-  const draftBody = isRef ? draft?.detailed_description : preview.prompt;
-  const draftsound = isRef ? draft?.overall_soundscape : '';
+  if (!hasTextModel(db)) {
+    if (log && log.warn) log.warn('[H3] 跳过英文化：未配置可用的文本模型');
+    return null;
+  }
+  const durationSec = Number(opts.durationSec) > 0 ? Number(opts.durationSec) : 5;
+  const draftBody = String(opts.draftBody || '');
+  const draftSound = String(opts.draftSound || '');
 
   const system =
     'You rewrite MiniMax H3 video prompts into English while preserving every structural marker. Output strict JSON only.';
@@ -4457,9 +4506,9 @@ async function rewriteH3PromptEnglish(db, log, opts = {}) {
     '- Keep every reference label exactly as given: <Subject N>, <Picture N>. Do not add, remove, renumber or translate them.',
     '- Keep the shot markers exactly as given: "[Shot 1]" for the first shot without a timestamp; later shots keep their original "[Shot N] At MM:SS.mmm," values character-for-character. Same shot count, same times.',
     '- Dialogue: preserve the quoted content verbatim inside <d>[Chinese] ...</d> (never translate it). Keep the speaker IDs (S1), (S2) and the wording "says" / "says in an off-screen voiceover". Never invent dialogue.',
-    '- Camera motion must use the official vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise — optionally with "with small amplitude"/"with large amplitude" and "at slow speed"/"at fast speed". Do not guess directions that the draft does not state.',
+    '- Camera motion must use the official vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise - optionally with "with small amplitude"/"with large amplitude" and "at slow speed"/"at fast speed". Do not guess directions that the draft does not state.',
     '- Keep the exact actions, props, positions and lighting of the draft. Do NOT add people, do not add plot, do not drop described details.',
-    preview.override === '' && preview.refs && !preview.refs.some((r) => r.role === 'character')
+    opts.emptyScene
       ? '- This is an empty establishing shot: explicitly state that no people appear and no human figure enters the frame.'
       : null,
     '- overall_soundscape: 1-4 English sentences about ambience, physical action sounds and non-verbal human sounds. Never repeat dialogue. Write "No voices." when nobody speaks. Do not mention background music.',
@@ -4467,11 +4516,9 @@ async function rewriteH3PromptEnglish(db, log, opts = {}) {
     '',
     'CURRENT DRAFT (may contain Chinese; keep its facts):',
     // 去掉草稿里由代码追加的英文运镜句，避免重写后与模型自己的运镜重复/矛盾
-    String(draftBody || '')
-      .replace(/The camera [^.]+\.[ ]*/g, '')
-      .slice(0, 8000),
-    draftsound ? `CURRENT_SOUNDSCAPE:
-${draftsound}` : null,
+    draftBody.replace(/The camera [^.]+\.[ ]*/g, '').slice(0, 8000),
+    draftSound ? `CURRENT_SOUNDSCAPE:
+${draftSound}` : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -4484,7 +4531,8 @@ ${draftsound}` : null,
       temperature: 0.3,
     });
   } catch (e) {
-    return { ok: false, error: e.message || '文本模型调用失败' };
+    if (log && log.warn) log.warn('[H3] 英文化失败，回退中文提示词', { error: e.message });
+    return null;
   }
   const cleaned = String(raw || '')
     .trim()
@@ -4501,35 +4549,62 @@ ${draftsound}` : null,
       } catch (_e) {}
     }
   }
-  if (!parsed || !parsed.body) return { ok: false, error: '模型未返回可解析的 JSON（body 缺失）' };
-
-  const bodyEn = String(parsed.body).trim();
-  const soundEn = String(parsed.soundscape || '').trim() || h3U.defaultSoundscape(false);
-
-  if (isRef) {
-    const out = {
-      ...draft,
-      detailed_description: bodyEn,
-      overall_soundscape: soundEn,
-      non_diegetic_music: draft?.non_diegetic_music || 'N/A',
-    };
-    return { ok: true, mode: 'Ref2VA', prompt: h3U.formatRef2vaText(out), json: JSON.stringify(out) };
+  if (!parsed || !parsed.body) {
+    if (log && log.warn) log.warn('[H3] 英文化未返回可解析 JSON，回退中文提示词');
+    return null;
   }
-  // base 模式：保留代码生成的对齐说明行
-  const alignLine = String(preview.prompt || '')
-    .split('\n')[0]
-    .trim();
-  const head = /^(For the target video|How the reference pictures align)/.test(alignLine) ? `${alignLine}
-
-` : '';
   return {
-    ok: true,
+    body: String(parsed.body).trim(),
+    soundscape: String(parsed.soundscape || '').trim() || h3U.defaultSoundscape(false, { outdoor: opts.outdoor }),
+  };
+}
+
+async function rewriteH3PromptEnglish(db, log, opts = {}) {
+  const h3U = require('./h3UniversalPrompt');
+  const preview = await buildH3PromptPreview(
+    db,
+    {
+      storyboard_id: opts.storyboard_id,
+      model: opts.model,
+      duration: opts.duration,
+      universal_segment_text: opts.universal_segment_text,
+      english: false,
+    },
+    log
+  );
+  if (!preview.ok) return { ok: false, error: preview.error || '生成 H3 提示词失败' };
+  const rewritten = await rewriteH3BodyEnglish(db, log, {
+    draftBody: preview.body_auto || preview.prompt,
+    draftSound: preview.sound_auto || '',
+    durationSec: Number(opts.duration) > 0 ? Number(opts.duration) : 5,
+    emptyScene: preview.empty_scene,
+    outdoor: preview.outdoor,
+  });
+  if (!rewritten) return { ok: false, error: '英文重写失败（检查文本模型配置）' };
+  return { ok: true, ...assembleH3Prompt(preview, rewritten), english: true };
+}
+
+/** 用英文正文/声音回填结构段（subject_definitions 等保持代码生成） */
+function assembleH3Prompt(preview, rewritten) {
+  const h3U = require('./h3UniversalPrompt');
+  if (preview.mode === 'Ref2VA') {
+    let json = {};
+    try {
+      json = preview.json ? JSON.parse(preview.json) : {};
+    } catch (_) {}
+    const out = {
+      ...json,
+      detailed_description: rewritten.body,
+      overall_soundscape: rewritten.soundscape,
+      non_diegetic_music: json.non_diegetic_music || 'N/A',
+    };
+    return { mode: 'Ref2VA', prompt: h3U.formatRef2vaText(out), json: JSON.stringify(out) };
+  }
+  const alignLine = String(preview.prompt || '').split('\n')[0].trim();
+  const head = /^(For the target video|How the reference pictures align)/.test(alignLine) ? `${alignLine}\n\n` : '';
+  return {
     mode: preview.mode,
-    prompt: `${head}integrated_multimodal_description: ${bodyEn}
-
-overall_soundscape: ${soundEn}
-
-non_diegetic_music: N/A`,
+    prompt: `${head}integrated_multimodal_description: ${rewritten.body}\n\noverall_soundscape: ${rewritten.soundscape}\n\nnon_diegetic_music: N/A`,
   };
 }
 
@@ -4549,6 +4624,8 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   const parsed = workflowStore.parseRow(row);
   if (!parsed) return { error: `ComfyUI 工作流「${model}」的 JSON 无法解析` };
   const settings = comfy.parseSettings(config);
+  // H3 提示词默认走英文（官方规范）；显式设置 h3_english_prompt=false 可关闭
+  const englishOn = String(settings.h3_english_prompt) !== 'false';
 
   const uploadRef = async (ref, tag) => {
     if (!ref) return null;
@@ -4645,6 +4722,19 @@ async function callComfyUIVideoApi(db, config, log, opts) {
       });
       if (converted.ok) {
         positivePrompt = converted.promptJson;
+        if (englishOn) {
+          const rewritten = await rewriteH3BodyEnglish(db, log, {
+            draftBody: JSON.parse(converted.promptJson).detailed_description || '',
+            draftSound: JSON.parse(converted.promptJson).overall_soundscape || '',
+            durationSec: secondsParam,
+            emptyScene: h3Ctx.emptyScene,
+            outdoor: h3U.looksOutdoor(h3Ctx.location),
+          });
+          if (rewritten) {
+            positivePrompt = assembleH3Prompt({ mode: 'Ref2VA', json: converted.promptJson }, rewritten).json;
+            log.info('[ComfyUI视频] H3 提示词已自动英文化', { video_gen_id });
+          }
+        }
         log.info('[ComfyUI视频] 全能文案已转换为 H3 语法', {
           video_gen_id,
           universal_text: looksUniversal,
@@ -4701,6 +4791,21 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         outdoor: h3U.looksOutdoor(h3Ctx.location),
       });
       positivePrompt = converted.prompt;
+      if (englishOn) {
+        const bodyAuto = String(converted.prompt).match(/integrated_multimodal_description: (([^]*?))\n\noverall_soundscape:/);
+        const soundAuto = String(converted.prompt).match(/overall_soundscape: (([^]*?))\n\nnon_diegetic_music:/);
+        const rewritten = await rewriteH3BodyEnglish(db, log, {
+          draftBody: bodyAuto ? bodyAuto[1] : converted.prompt,
+          draftSound: soundAuto ? soundAuto[1] : '',
+          durationSec: secondsParam,
+          emptyScene: h3Ctx.emptyScene,
+          outdoor: h3U.looksOutdoor(h3Ctx.location),
+        });
+        if (rewritten) {
+          positivePrompt = assembleH3Prompt({ mode, prompt: converted.prompt }, rewritten).prompt;
+          log.info('[ComfyUI视频] base 模式提示词已自动英文化', { video_gen_id, mode });
+        }
+      }
       log.info('[ComfyUI视频] base 模式提示词已生成', { video_gen_id, mode, shots: converted.shots, pictures: picCount });
     }
   }

@@ -572,15 +572,16 @@ function routes(db, log) {
     },
 
     /** 预览「最终提交给 ComfyUI 的 H3 提示词」（不提交任务）；配合手工覆盖 */
-    h3Preview: (req, res) => {
+    h3Preview: async (req, res) => {
       try {
         const videoClient = require('../services/videoClient');
-        const out = videoClient.buildH3PromptPreview(db, {
+        const out = await videoClient.buildH3PromptPreview(db, {
           storyboard_id: Number(req.params.id),
           model: req.body?.model,
           duration: req.body?.duration,
           universal_segment_text: req.body?.universal_segment_text,
-        });
+          english: req.body?.english !== false,
+        }, log);
         if (!out.ok) return response.badRequest(res, out.error || '生成 H3 提示词失败');
         response.success(res, out);
       } catch (err) {

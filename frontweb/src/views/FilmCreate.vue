@@ -373,7 +373,12 @@
             <el-option label="4:3" value="4:3" />
             <el-option label="21:9 宽银幕" value="21:9" />
           </el-select>
-          <el-select v-model="videoClipDuration" style="width: 105px" @change="() => saveProjectSettings(false)">
+          <el-select
+            v-model="videoClipDuration"
+            style="width: 105px"
+            title="仅用于估算镜头数量与节奏参考，不再锁定每镜时长（每镜时长按内容自估 4–15 秒）"
+            @change="() => saveProjectSettings(false)"
+          >
             <el-option label="4秒/段" :value="4" />
             <el-option label="5秒/段" :value="5" />
             <el-option label="8秒/段" :value="8" />

@@ -408,11 +408,8 @@ function deriveStoryboardFieldsFromAi(sb, style, videoRatio, opts = {}) {
   const lightingStyle = sb.lighting_style ?? null;
   const depthOfField = sb.depth_of_field ?? null;
   let durationSec = normalizeDuration(sb.duration) || 5;
-  const targetClip = opts.targetClipDuration != null ? Number(opts.targetClipDuration) : 0;
-  if (Number.isFinite(targetClip) && targetClip > 0) {
-    durationSec = Math.max(durationSec, Math.round(targetClip));
-  }
-  durationSec = Math.min(120, Math.max(1, Math.round(durationSec)));
+  // 时长由内容决定（不再按项目「每段秒数」强行撑高）；H3 官方支持 4–15 秒，超出向下夹取
+  durationSec = Math.min(15, Math.max(4, Math.round(durationSec)));
   sb.duration = durationSec;
   if (!sb.location && sb.scene_description) {
     const sceneDesc = String(sb.scene_description).trim();
@@ -1241,23 +1238,17 @@ function generateStoryboard(db, log, episodeId, model, style, storyboardCount, v
       if (durationLabel) extraConstraint += `\n${durationLabel}`;
     }
   }
-  // 当同时指定总时长和数量时，补充单镜 duration 说明（与项目「每段秒数」一致时勿用总÷镜压短）
-  if (storyboardCount && videoDuration && effectiveShotDuration) {
+  // 每镜时长：由内容自估（不按项目固定「每段秒数」也不按总时长÷镜数机械凑）
+  if (storyboardCount || videoDuration) {
     const isEn = promptI18n.isEnglish(cfg);
-    const clipFromProject = videoClipDuration && Number(videoClipDuration) > 0;
-    const implied =
-      impliedFromTotal && impliedFromTotal > 0 ? impliedFromTotal : Math.round(Number(videoDuration) / Number(storyboardCount));
-    if (clipFromProject) {
-      const clip = Number(videoClipDuration);
-      if (isEn) {
-        extraConstraint += `\nEach shot "duration" field: prioritize **~${clip}s per shot** (project clip-length setting); ±1s OK. Total ~${Number(videoDuration)}s and ~${Number(storyboardCount)} shots are overall planning hints—do NOT force every shot to ~${implied}s (total÷count) when it conflicts with the project clip length.`;
-      } else {
-        extraConstraint += `\n每个镜头的 **duration** 请优先按项目「每段约 **${clip} 秒**」填写（可 ±1 秒微调）。全片总时长约 ${Number(videoDuration)} 秒、镜头数约 ${Number(storyboardCount)} 为整体规划参考，**禁止**为机械凑「总时长÷镜数」（约 ${implied}s）而把每镜普遍写成过短镜头；除非该镜对白与动作为实需的极短镜头。`;
-      }
-    } else if (isEn) {
-      extraConstraint += `\nEach shot target duration: approximately ${effectiveShotDuration}s (= total ${Number(videoDuration)}s ÷ ${Number(storyboardCount)} shots). Set each shot's duration field to this value, adjusting ±1s for dialogue/action length.`;
+    const totalHint =
+      videoDuration && Number(videoDuration) > 0 ? `总时长约 ${Number(videoDuration)} 秒` : '无总时长约束';
+    if (isEn) {
+      extraConstraint += `
+Each shot's "duration" must be estimated from its own content (dialogue length + action complexity + emotional beat), not from a fixed per-shot target: use 4-15 seconds, integer; short reaction beats may be 4-5s, richer action/dialogue 8-15s. (${totalHint}, ${storyboardCount || 'auto'} shots — planning hints only.)`;
     } else {
-      extraConstraint += `\n每镜头目标时长：约 ${effectiveShotDuration} 秒（= 总时长 ${Number(videoDuration)}s ÷ ${Number(storyboardCount)} 个镜头）。每个镜头的 duration 字段请设为此值，可根据对话/动作长短适当调整 ±1 秒。`;
+      extraConstraint += `
+每个镜头的 **duration 按该镜内容自估**（对白字数 + 动作复杂度 + 情绪节拍），不要按固定「每段秒数」、也不要机械凑「总时长÷镜数」：取值 4–15 秒整数；短反应镜头 4–5 秒，动作/对白丰富的可到 8–15 秒。（${totalHint}、约 ${storyboardCount || '自动'} 个镜头，仅作整体规划参考。）`;
     }
   }
 
@@ -1274,7 +1265,8 @@ function generateStoryboard(db, log, episodeId, model, style, storyboardCount, v
   const sceneConstraint = promptI18n.formatUserPrompt(cfg, 'scene_constraint');
   const propListLabel = promptI18n.formatUserPrompt(cfg, 'prop_list_label');
   const propConstraint = promptI18n.formatUserPrompt(cfg, 'prop_constraint');
-  const suffix = promptI18n.getStoryboardUserPromptSuffix(cfg, effectiveShotDuration);
+  // 每镜时长已改为按内容自估，不再把项目「每段秒数」注入为单镜目标
+  const suffix = promptI18n.getStoryboardUserPromptSuffix(cfg, null);
 
   let userPrompt =
     `${scriptLabel}\n${scriptContent}\n\n${taskLabel}\n${taskInstruction}${extraConstraint}\n\n${charListLabel}\n${characterList}\n\n${charConstraint}\n\n${sceneListLabel}\n${sceneList}\n\n${sceneConstraint}\n\n${propListLabel}\n${propList}\n\n${propConstraint}\n\n${suffix}`;

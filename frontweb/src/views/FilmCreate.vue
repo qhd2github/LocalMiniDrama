@@ -2706,7 +2706,7 @@
         </el-row>
 
         <!-- 空间布局锚点：生成分镜时 AI 输出的最高优先级人物站位合同（首尾帧强制一致核心） -->
-        <el-form-item label="空间布局锚点（首尾帧人物站位合同）">
+        <el-form-item label="空间布局锚点（道具/人物位置合同：首尾帧 + 全能文案共用）">
           <div style="display:flex; gap:8px; align-items:flex-start; width:100%">
             <el-input
               v-model="sbLayoutDescription[videoParamsTarget.id]"

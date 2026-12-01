@@ -12,7 +12,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
 
   const sb = db.prepare(
     `SELECT id, episode_id, storyboard_number, scene_id, title, description, location, time,
-      action, dialogue, narration, result, atmosphere,
+      action, dialogue, narration, result, atmosphere, layout_description,
       image_prompt, polished_prompt, video_prompt, universal_segment_text,
       shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field,
       characters, local_path, duration, segment_index, segment_title
@@ -49,25 +49,36 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   const universalForLine =
     opts.universalSegmentOverride !== undefined ? opts.universalSegmentOverride : sb.universal_segment_text;
 
+  // 前端会把「编辑区未保存的分镜字段」放在 field_overrides 里（buildUniversalSegmentFieldOverrides），
+  // 以前这里完全没读，导致刚改完还没失焦保存的内容进不了生成结果。
+  const fieldOverrides =
+    bodyIn.field_overrides && typeof bodyIn.field_overrides === 'object' ? bodyIn.field_overrides : {};
+  /** 优先用编辑区覆盖值，空值回落到库内字段 */
+  const fv = (key) => {
+    const ov = fieldOverrides[key];
+    if (ov != null && String(ov).trim() !== '') return String(ov);
+    return sb[key];
+  };
+
   const lines = [
-    chunk('TITLE', sb.title),
-    chunk('DESCRIPTION', sb.description),
-    chunk('LOCATION', sb.location),
-    chunk('TIME', sb.time),
-    chunk('ACTION', sb.action),
-    chunk('DIALOGUE', sb.dialogue),
-    chunk('NARRATION', sb.narration),
-    chunk('RESULT', sb.result),
-    chunk('ATMOSPHERE', sb.atmosphere),
+    chunk('TITLE', fv('title')),
+    chunk('DESCRIPTION', fv('description')),
+    chunk('LOCATION', fv('location')),
+    chunk('TIME', fv('time')),
+    chunk('ACTION', fv('action')),
+    chunk('DIALOGUE', fv('dialogue')),
+    chunk('NARRATION', fv('narration')),
+    chunk('RESULT', fv('result')),
+    chunk('ATMOSPHERE', fv('atmosphere')),
     chunk('IMAGE_PROMPT', sb.image_prompt),
     chunk('POLISHED_IMAGE_PROMPT', sb.polished_prompt),
     chunk('VIDEO_PROMPT', sb.video_prompt),
-    chunk('SHOT_TYPE', sb.shot_type),
+    chunk('SHOT_TYPE', fv('shot_type')),
     chunk('ANGLE', sb.angle),
     chunk('ANGLE_H', sb.angle_h),
     chunk('ANGLE_V', sb.angle_v),
     chunk('ANGLE_S', sb.angle_s),
-    chunk('MOVEMENT', sb.movement),
+    chunk('MOVEMENT', fv('movement')),
     chunk('LIGHTING', sb.lighting_style),
     chunk('DEPTH_OF_FIELD', sb.depth_of_field),
     chunk('CURRENT_UNIVERSAL_SEGMENT', universalForLine),
@@ -301,8 +312,18 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   const prevUniversalBlock = prevUniversalSegment
     ? ['PREV_UNIVERSAL_SEGMENT（上一镜已提交给视频模型的全能文案；本镜必须从它结尾的画面状态接续）:', prevUniversalSegment].join('\n')
     : '';
+  // 空间合同：道具/家具/人物的画面位置。以前只给首尾帧图像用，全能文案与视频完全不知道，导致换片段道具就跑位。
+  const layoutText = String(fv('layout_description') || '').replace(/\s+/g, ' ').trim();
+  const layoutContractBlock = layoutText
+    ? [
+        'LAYOUT_CONTRACT（空间合同·最高优先级：下列道具/家具/人物在画面中的位置，成片必须逐字沿用，不得自行挪动或换边）:',
+        layoutText.slice(0, 600),
+      ].join('\n')
+    : '';
   const continuityRuleBlock = [
     'CONTINUITY_AND_WARDROBE_RULE（硬性要求）:',
+    '- 位置：LAYOUT_CONTRACT 里写明的道具/家具/人物位置必须逐字沿用；同一集同一场景内，同一道具的位置不得改变（除非剧本要求移动，且必须在正文写出移动过程）。',
+    '- 位置：文案里指道具时必须同时给出位置（如「你左前方地面、距榻沿一臂的灰陶炭盆」），禁止只写「炭盆」；不得使用「旁边 / 一类」这类模糊方位。',
     '- 承接：若 PREV_UNIVERSAL_SEGMENT 非空，第一个子分镜必须写成接续上一镜结尾的同一空间、同一站位、同一姿势；除非本镜 LOCATION 与上一镜不同，禁止用「重新起幅/切至新场景」式开场。',
     '- 服装：人物在本镜首次出现时，按 CHARACTER_WARDROBE 写清服装（颜色+款式，如「藕荷色交领襦裙、月白半臂」）；同一集内不得换装、改色、增减配饰，除非剧本或 CURRENT_UNIVERSAL_SEGMENT 明写换装。',
     '- 道具：子分镜出现道具时，按 PROP_DETAIL 写清外观（材质/颜色/新旧），并绑定对应 @图片N；不要用泛指词（如「手里的东西」）代替。',
@@ -514,6 +535,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     charBindingBlock,
     wardrobeBlock || null,
     propDetailBlock || null,
+    layoutContractBlock || null,
     prevUniversalBlock || null,
     continuityRuleBlock,
     styleHintBlock,

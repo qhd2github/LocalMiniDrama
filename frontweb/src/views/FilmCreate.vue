@@ -2871,6 +2871,9 @@
       <template #footer>
         <el-button @click="showH3PromptDialog = false">关闭</el-button>
         <el-button :loading="h3PreviewLoading" @click="reloadH3Preview">重新生成</el-button>
+        <el-button type="warning" plain :loading="h3EnglishLoading" @click="generateEnglishH3Prompt">
+          生成英文版
+        </el-button>
         <el-button :disabled="!h3Preview.override" @click="clearH3Override">恢复自动</el-button>
         <el-button type="primary" :loading="h3OverrideSaving" @click="saveH3Override">保存为覆盖</el-button>
         <el-button @click="copyH3Prompt">复制</el-button>
@@ -6477,6 +6480,32 @@ async function openH3PromptDialog(sb) {
   h3PreviewSb = sb
   showH3PromptDialog.value = true
   await reloadH3Preview()
+}
+
+const h3EnglishLoading = ref(false)
+
+/** 让文本模型把正文与声音描述重写成官方英文（结构段/标签/时间戳仍由代码生成） */
+async function generateEnglishH3Prompt() {
+  if (!h3PreviewSb?.id) return
+  h3EnglishLoading.value = true
+  try {
+    const res = await storyboardsAPI.h3PromptEnglish(h3PreviewSb.id, {
+      model: resolveSelectedModel(storyboardVideoModel.value),
+      duration: universalSegmentDurationSecForSb(h3PreviewSb),
+      universal_segment_text: sbUniversalSegmentTrimmed(h3PreviewSb) || undefined,
+    })
+    const data = res?.data || res || {}
+    if (!data.prompt) {
+      ElMessage.warning(data.error || '模型未返回英文提示词')
+      return
+    }
+    h3PreviewText.value = data.prompt
+    ElMessage.success('已生成英文版（未保存，确认后可点「保存为覆盖」）')
+  } catch (e) {
+    ElMessage.error(e?.message || '生成英文版失败，请检查文本模型配置')
+  } finally {
+    h3EnglishLoading.value = false
+  }
 }
 
 async function reloadH3Preview() {

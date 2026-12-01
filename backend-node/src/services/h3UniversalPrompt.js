@@ -47,18 +47,52 @@ const STYLE_WORDS_EN = [
 
 /** 中文运镜 → 官方英语运镜句（类型 + 幅度 + 速度，幅度/速度按需） */
 const CAMERA_PHRASES = [
-  [/甩镜|急摇/, 'pans right at fast speed'],
-  [/推近|推进|推镜|缓推|急推/, 'pushes in with small amplitude at slow speed'],
-  [/拉远|拉开|后拉|拉镜/, 'pulls out with small amplitude at slow speed'],
+  // 方向未明确的不要猜左右（猜错会与正文自相矛盾）
+  [/甩镜|急摇/, 'pans at fast speed'],
+  [/推近|推进|推镜|缓推|急推|前推|推上/, 'pushes in with small amplitude at slow speed'],
+  [/拉远|拉开|后拉|拉镜|退后/, 'pulls out with small amplitude at slow speed'],
   [/横摇|摇镜|横移|平移/, 'pans horizontally at slow speed'],
-  [/跟拍|跟随|跟镜|随行/, 'tracks the moving subject'],
-  [/环绕|绕拍/, 'arcs around the subject at slow speed'],
-  [/升降|升镜|降镜|下压|升起/, 'pedestals at slow speed'],
-  [/仰拍/, 'tilts up slowly'],
-  [/俯拍|俯视/, 'tilts down slowly'],
-  [/固定|静止|定住/, 'holds a static shot'],
-  [/变焦|拉焦/, 'zooms in'],
+  [/跟拍|跟随|跟镜|随行|跟着|追随|跟进/, 'tracks the moving subject'],
+  [/环绕|绕拍|绕行/, 'arcs around the subject at slow speed'],
+  [/下沉|下压|下降|降镜|压下去/, 'pedestals down at slow speed'],
+  [/升高|升起|上升|升镜|抬升/, 'pedestals up at slow speed'],
+  [/仰拍|上摇|仰角/, 'tilts up slowly'],
+  [/俯拍|俯视|下摇|俯角/, 'tilts down slowly'],
+  [/固定|静止|定住|不动|钉住/, 'holds a static shot'],
+  [/变焦|拉焦|推焦/, 'zooms in'],
+  [/手持|晃动|抖/, 'shakes slightly'],
 ];
+
+/**
+ * 中文元指令 → 官方英语描述（这些句子是给模型看的规则，混在正文里会被当成画面内容）。
+ * 例：「若 @图片1 为宫格…禁止成片复刻其分格」→ one continuous single-frame shot; do not imitate any grid…
+ */
+const CONTINUOUS_SHOT_HINT_RE = /宫格|九宫格|拼图|分格|分屏|多画面|单镜头(完整)?连续/;
+const CONTINUOUS_SHOT_EN =
+  'Deliver one continuous single-frame shot; do not imitate any grid, split-panel or collage layout of the reference image.';
+
+/** 把正文里的中文元指令改写成英语（只影响规则句，不碰镜头描述） */
+function translateMetaInstructions(text) {
+  const src = String(text || '');
+  const hadHint = CONTINUOUS_SHOT_HINT_RE.test(src);
+  let out = src
+    // 宫格/拼图相关整句（先处理，避免吃掉后面内插的英文句子）
+    .replace(/[^。；;]*<(?:Picture|图片)\s*\d+>[^。；;]*(宫格|九宫格|拼图|分格|分屏|多画面)[^。；;]*[。；;]?/g, '')
+    // 剩余的分屏/宫格禁止句
+    .replace(/[^。；;]*?(禁止|不要|勿)[^。；;]*(分屏|分格|宫格)[^。；;]*[。；;]?/g, '')
+    // 单镜头连续画幅
+    .replace(/(须|必须)?\s*单镜头(完整)?连续(完整)?(画幅|画面)[，、。；;]?/g, '')
+    // 仅提取…空间与光线语义这类尾巴
+    .replace(/仅提取[^。；;]*(空间|光线)[^。；;]*[。；;]?/g, '')
+    // 场景参考用途（放最后，避免被上面前缀匹配吃掉）
+    .replace(
+      /(环境|场景)[、，]?(光影|光线)[与和及]?[陈设布景]*[^。；;]{0,4}(定|定调|参考)\s*<(?:Picture|图片)\s*(\d+)>[。；;]?/g,
+      (_m, _a, _b, _c, n) => `Use <Picture ${n}> only for the location, lighting and set dressing. `
+    );
+  out = out.replace(/\s{2,}/g, ' ').replace(/^[，、。；;\s]+/, '').trim();
+  if (hadHint) out = `${out} ${CONTINUOUS_SHOT_EN}`.trim();
+  return out;
+}
 
 function cnNumber(raw) {
   const s = String(raw || '').trim();
@@ -336,7 +370,7 @@ function toH3FieldsPrompt(text, opts = {}) {
     align = `How the reference pictures align with the target video — <Picture 1> (from [Shot ${lastShotNo}]) aligns with the ${dur}-second mark of the target video.`;
   }
   const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
-  const desc = [styleSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', parsed.extras.join(' '), ...shotLines]
+  const desc = [styleSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', translateMetaInstructions(parsed.extras.join(' ')), ...shotLines]
     .filter(Boolean)
     .join(' ')
     .replace(/\s{2,}/g, ' ')
@@ -433,7 +467,7 @@ function toH3PromptJson(text, opts = {}) {
     .join(', ')}. Keep every subject consistent with its reference picture; no extra characters and no style drift.`;
 
   const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
-  const description = [styleSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', parsed.extras.join(' '), ...shotLines]
+  const description = [styleSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', translateMetaInstructions(parsed.extras.join(' ')), ...shotLines]
     .filter(Boolean)
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -516,4 +550,5 @@ module.exports = {
   timecodeShort,
   looksOutdoor,
   EMPTY_SCENE_EN,
+  translateMetaInstructions,
 };

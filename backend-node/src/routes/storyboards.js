@@ -589,6 +589,24 @@ function routes(db, log) {
       }
     },
 
+    /** 把 H3 提示词重写成官方英文（正文 + soundscape），结构段保持代码生成 */
+    h3PromptEnglish: async (req, res) => {
+      try {
+        const videoClient = require('../services/videoClient');
+        const out = await videoClient.rewriteH3PromptEnglish(db, log, {
+          storyboard_id: Number(req.params.id),
+          model: req.body?.model,
+          duration: req.body?.duration,
+          universal_segment_text: req.body?.universal_segment_text,
+        });
+        if (!out.ok) return response.badRequest(res, out.error || '生成英文提示词失败');
+        response.success(res, out);
+      } catch (err) {
+        log.error('storyboards h3PromptEnglish', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
     /** 全能模式：根据分镜字段 AI 生成 universal_segment_text（含运镜/机位等专业描述） */
     generateUniversalSegmentPrompt: async (req, res) => {
       try {

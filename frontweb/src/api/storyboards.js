@@ -115,6 +115,10 @@ export const storyboardsAPI = {
       onDelta
     )
   },
+  /** 把 H3 提示词重写成官方英文（正文 + soundscape），结构段由后端生成 */
+  h3PromptEnglish(id, body = {}) {
+    return request.post(`/storyboards/${id}/h3-prompt-english`, body)
+  },
   /** 预览最终提交给 ComfyUI 的 H3 提示词（不提交生成），可带 model / duration / universal_segment_text */
   h3Preview(id, body = {}) {
     return request.post(`/storyboards/${id}/h3-preview`, body)

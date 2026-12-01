@@ -4426,6 +4426,113 @@ function buildH3PromptPreview(db, opts = {}) {
   };
 }
 
+/**
+ * 把中文 H3 提示词重写成官方英文（正文 + soundscape），结构段（subject_definitions / summary /
+ * retention_analysis / 关键帧对齐说明）保持代码生成，避免模型改坏标签与时间戳。
+ * @returns {Promise<{ok:boolean, prompt?:string, error?:string}>}
+ */
+async function rewriteH3PromptEnglish(db, log, opts = {}) {
+  const h3U = require('./h3UniversalPrompt');
+  const aiClient = require('./aiClient');
+  const preview = buildH3PromptPreview(db, {
+    storyboard_id: opts.storyboard_id,
+    model: opts.model,
+    duration: opts.duration,
+    universal_segment_text: opts.universal_segment_text,
+  });
+  if (!preview.ok) return { ok: false, error: preview.error || '生成 H3 提示词失败' };
+
+  const durationSec = Number(opts.duration) > 0 ? Number(opts.duration) : 5;
+  const isRef = preview.mode === 'Ref2VA';
+  const draft = isRef ? (preview.json ? JSON.parse(preview.json) : null) : null;
+  const draftBody = isRef ? draft?.detailed_description : preview.prompt;
+  const draftsound = isRef ? draft?.overall_soundscape : '';
+
+  const system =
+    'You rewrite MiniMax H3 video prompts into English while preserving every structural marker. Output strict JSON only.';
+  const userPrompt = [
+    'TASK: rewrite an H3 video prompt body into official English prose.',
+    `DURATION_SECONDS: ${durationSec}`,
+    'HARD RULES (violating any rule makes the output unusable):',
+    '- Keep every reference label exactly as given: <Subject N>, <Picture N>. Do not add, remove, renumber or translate them.',
+    '- Keep the shot markers exactly as given: "[Shot 1]" for the first shot without a timestamp; later shots keep their original "[Shot N] At MM:SS.mmm," values character-for-character. Same shot count, same times.',
+    '- Dialogue: preserve the quoted content verbatim inside <d>[Chinese] ...</d> (never translate it). Keep the speaker IDs (S1), (S2) and the wording "says" / "says in an off-screen voiceover". Never invent dialogue.',
+    '- Camera motion must use the official vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise — optionally with "with small amplitude"/"with large amplitude" and "at slow speed"/"at fast speed". Do not guess directions that the draft does not state.',
+    '- Keep the exact actions, props, positions and lighting of the draft. Do NOT add people, do not add plot, do not drop described details.',
+    preview.override === '' && preview.refs && !preview.refs.some((r) => r.role === 'character')
+      ? '- This is an empty establishing shot: explicitly state that no people appear and no human figure enters the frame.'
+      : null,
+    '- overall_soundscape: 1-4 English sentences about ambience, physical action sounds and non-verbal human sounds. Never repeat dialogue. Write "No voices." when nobody speaks. Do not mention background music.',
+    'OUTPUT JSON SHAPE: {"body": "<English prose with the same [Shot N] markers, no section labels>", "soundscape": "<English sentences>"}',
+    '',
+    'CURRENT DRAFT (may contain Chinese; keep its facts):',
+    // 去掉草稿里由代码追加的英文运镜句，避免重写后与模型自己的运镜重复/矛盾
+    String(draftBody || '')
+      .replace(/The camera [^.]+\.[ ]*/g, '')
+      .slice(0, 8000),
+    draftsound ? `CURRENT_SOUNDSCAPE:
+${draftsound}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  let raw = '';
+  try {
+    raw = await aiClient.generateText(db, log, 'text', userPrompt, system, {
+      scene_key: 'image_polish',
+      max_tokens: 3000,
+      temperature: 0.3,
+    });
+  } catch (e) {
+    return { ok: false, error: e.message || '文本模型调用失败' };
+  }
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (_) {
+    const m = cleaned.match(/\{[\s\S]*\}/);
+    if (m) {
+      try {
+        parsed = JSON.parse(m[0]);
+      } catch (_e) {}
+    }
+  }
+  if (!parsed || !parsed.body) return { ok: false, error: '模型未返回可解析的 JSON（body 缺失）' };
+
+  const bodyEn = String(parsed.body).trim();
+  const soundEn = String(parsed.soundscape || '').trim() || h3U.defaultSoundscape(false);
+
+  if (isRef) {
+    const out = {
+      ...draft,
+      detailed_description: bodyEn,
+      overall_soundscape: soundEn,
+      non_diegetic_music: draft?.non_diegetic_music || 'N/A',
+    };
+    return { ok: true, mode: 'Ref2VA', prompt: h3U.formatRef2vaText(out), json: JSON.stringify(out) };
+  }
+  // base 模式：保留代码生成的对齐说明行
+  const alignLine = String(preview.prompt || '')
+    .split('\n')[0]
+    .trim();
+  const head = /^(For the target video|How the reference pictures align)/.test(alignLine) ? `${alignLine}
+
+` : '';
+  return {
+    ok: true,
+    mode: preview.mode,
+    prompt: `${head}integrated_multimodal_description: ${bodyEn}
+
+overall_soundscape: ${soundEn}
+
+non_diegetic_music: N/A`,
+  };
+}
+
 async function callComfyUIVideoApi(db, config, log, opts) {
   const comfy = require('./comfyuiClient');
   const workflowStore = require('./comfyuiWorkflow');
@@ -5630,6 +5737,7 @@ module.exports = {
   callVideoApi,
   callComfyUIVideoApi,
   buildH3PromptPreview,
+  rewriteH3PromptEnglish,
   pollComfyUIVideoTask,
   computeComfyVideoSize,
   h3AspectRatioLabel,

@@ -106,3 +106,25 @@ test('自由文本（无镜头行）也能生成 [Shot 1]', () => {
   assert.equal(r.ok, true);
   assert.match(JSON.parse(r.promptJson).detailed_description, /\[Shot 1\]/);
 });
+
+test('运镜：下沉/升高/跟随 也能落成官方英语句，方向不明确的甩镜不乱猜左右', () => {
+  const r = h3.toH3FieldsPrompt(
+    '分镜1： 5秒: 镜头沿墙头缓缓下沉。\n分镜2： 5秒: 镜头缓缓升高。\n分镜3： 5秒: 跟着他走。\n分镜4： 5秒: 甩镜接院门。',
+    { mode: 'T2VA', durationSec: 20 }
+  );
+  assert.match(r.prompt, /The camera pedestals down at slow speed\./);
+  assert.match(r.prompt, /The camera pedestals up at slow speed\./);
+  assert.match(r.prompt, /The camera tracks the moving subject\./);
+  assert.match(r.prompt, /The camera pans at fast speed\./);
+  assert.doesNotMatch(r.prompt, /pans right at fast speed/);
+});
+
+test('元指令：中文「禁止分屏宫格 / 单镜头连续」改写成一句英文', () => {
+  const zh =
+    '环境、光影与陈设定性参考 <Picture 1>。若 <Picture 1> 为宫格或多画面拼图，禁止成片复刻其分格或并列布局，仅提取统一的室内空间与光线语义；须单镜头完整连续画面。';
+  const out = h3.translateMetaInstructions(zh);
+  assert.match(out, /^Use <Picture 1> only for the location, lighting and set dressing\./);
+  assert.match(out, /Deliver one continuous single-frame shot; do not imitate any grid, split-panel or collage layout/);
+  assert.doesNotMatch(out, /室内空间/);
+  assert.doesNotMatch(out, /禁成片复刻|须单镜头/);
+});

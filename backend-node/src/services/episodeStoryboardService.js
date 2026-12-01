@@ -262,6 +262,27 @@ function extractInitialPose(action) {
   return result.replace(/[，。,.]\s*$/, '').trim();
 }
 
+/**
+ * 图片提示词只能写「静止画面里能看到的事实」：
+ * 分镜 action 里常带运镜/时间流动（建立镜头：镜头从…下降，掠过…），这些东西进图片提示词会误导出图。
+ */
+function stripMotionFromAction(action) {
+  let t = String(action || '').trim();
+  if (!t) return '';
+  // 去掉「建立镜头：」「跟拍：」这类前缀标签
+  t = t.replace(/^[^：:]{0,8}(镜头|机位)\s*[:：]\s*/, '');
+  // 「镜头…」整句通常是运镜，直接丢弃这一段
+  t = t.replace(/镜头[^。；;]*[。；;]?/g, '');
+  // 运镜/时间流动词
+  t = t
+    .replace(/(缓缓|慢慢|逐渐|随即|接着|然后|随后|顺势|继续)/g, '')
+    .replace(/(推近|推进|推镜|拉远|拉开|横摇|摇镜|横移|平移|跟拍|跟随|环绕|升降|升镜|降镜|下摇|上摇|仰拍|俯拍|甩镜|变焦|切镜|硬切|淡入|淡出|升起|下降|下压|掠过|扫过|滑过)/g, '')
+    .replace(/[，,、]{2,}/g, '，')
+    .replace(/^[，,、。；;\s]+/, '')
+    .trim();
+  return t;
+}
+
 function generateImagePrompt(sb, style) {
   const parts = [];
   // 场景位置与时间
@@ -277,9 +298,9 @@ function generateImagePrompt(sb, style) {
     const { h, v, s } = angleService.parseFromLegacyText(sb.angle || '', sb.shot_type || '');
     parts.push(angleService.toChineseLabel(h, v, s));
   }
-  // 画面动作（取动作的起始状态）
+  // 画面动作（只取静止画面能看到的起始状态，剥掉运镜与时间流动）
   if (sb.action) {
-    const initialPose = extractInitialPose(sb.action);
+    const initialPose = stripMotionFromAction(extractInitialPose(sb.action));
     if (initialPose) parts.push(initialPose);
   }
   // 情绪
@@ -1713,6 +1734,7 @@ module.exports = {
   generateStoryboard,
   /** 与分镜入库时一致的「视频提示词」拼装（供经典模式润色等复用） */
   composeStoryboardVideoPrompt: generateVideoPrompt,
+  composeStoryboardImagePrompt: generateImagePrompt,
   /** AI 分镜对象的入库字段计算（含角色造型注入，供测试与复用） */
   deriveStoryboardFieldsFromAi,
   /** 批量入库（与后台任务同一 deriveOpts 通道，供测试与复用） */

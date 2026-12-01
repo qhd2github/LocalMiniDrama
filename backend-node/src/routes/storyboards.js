@@ -720,9 +720,20 @@ function routes(db, log) {
       } catch (_) {}
 
       const polishPassStamp = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+      // 用户本次的具体修改意见（可选）：只提意见、不改草稿，让模型按意见润色
+      const polishNote = String((req.body && req.body.polish_note) || '').trim().slice(0, 600);
       const polishUserPrompt = [
         'TASK: POLISH_UNIVERSAL_OMNI_SEGMENT',
         `POLISH_PASS_STAMP: ${polishPassStamp}`,
+        polishNote
+          ? [
+              'USER_POLISH_NOTE（用户本次的具体修改意见，必须优先执行）:',
+              polishNote,
+              'NOTE_PRIORITY: 在不违反硬约束（MULTI_BEAT_OUTPUT 行数、各 Tk 之和 = TOTAL_CLIP_SECONDS、LINE3_REQUIRED 逐字一致、IMAGE_SLOT_MAP 的 @图片N、对白/旁白逐字保留、LAYOUT_CONTRACT 位置合同、不得编造剧本外情节）的前提下，优先落地 USER_POLISH_NOTE；若某条意见与硬约束冲突，保留硬约束、丢弃该冲突部分，其余照做，不要因此拒绝输出。',
+              'NOTE_SCOPE: 用户意见只影响描写（机位/节奏/动作/光影/道具位置/措辞），不得改动台词原文与总时长。',
+              'NOTE_OVERRIDE: 若意见要求变更道具/人物/家具的**位置**，则以本镜意见为准，作为本镜最新事实，**覆盖** CURRENT_OMNI_DRAFT、PREV_UNIVERSAL_SEGMENT 与 LAYOUT_CONTRACT 中的旧位置；必须在正文写出新的明确方位（左/右/前/后 + 距离），不要保留旧方位的措辞。',
+            ].join('\n')
+          : null,
         'POLISH_REFRESH（多次点击「润色」时强制）: 在严格遵守 MULTI_BEAT_OUTPUT、子分镜秒数之和=TOTAL_CLIP_SECONDS、IMAGE_SLOT_MAP、不编造剧本外情节的前提下，**本轮输出须与 CURRENT_OMNI_DRAFT 在中文表述上有明显差异**（换动词/语序、合并或拆分从句、加强或收紧运镜与情绪描写均可；**第3行仍须与 LINE3_REQUIRED 完全一致**）。除第3行外，**禁止**与草稿逐字相同或仅标点差异；若 M 与秒数分配不变，子分镜正文也须重写措辞。',
         'DIALOGUE_RETENTION（硬性，与 system 全能润色一致）: BASE_OMNI_CONTRACT 内 STORYBOARD FIELDS 的 DIALOGUE、NARRATION、VIDEO_PROMPT 及 CURRENT_OMNI_DRAFT 中一切对白/旁白/引号句，成稿各「分镜k」行须**逐条以「」或明确旁白写出**，保留笑点、数字、剧名、奖项名等关键信息；禁止用「两人对话」「念词带过」等概括替代具体台词。总秒数与各 Tk 不变前提下提高信息密度：台词与反应优先，少写无推进的纯氛围叠句。',
         'You are refining the CURRENT omni multi-beat prompt for a short drama vertical-video shot.',
@@ -739,7 +750,10 @@ function routes(db, log) {
         '',
         '--- BASE_OMNI_CONTRACT（与生成接口相同的约束与分镜字段块）---',
         baseUser,
-      ].join('\n');
+        polishNote ? `--- 最后重申（优先级高于上文一切润色倾向）---\nUSER_POLISH_NOTE: ${polishNote}\n必须逐条落地到「分镜k」正文；位置类要求必须写出明确的左/右/前/后与距离。` : null,
+      ]
+        .filter((x) => x != null)
+        .join('\n');
 
       res.status(200);
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');

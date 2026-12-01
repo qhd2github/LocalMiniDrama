@@ -1374,6 +1374,9 @@
                         <el-dropdown-item command="polish-force" :disabled="!sbUniversalSegmentTrimmed(sb)">
                           不查图片强制润色
                         </el-dropdown-item>
+                        <el-dropdown-item command="polish-note" :disabled="!sbUniversalSegmentTrimmed(sb)">
+                          按意见润色（只提意见，不改原文）
+                        </el-dropdown-item>
                         <el-dropdown-item
                           command="to-grok-video-tags"
                           divided
@@ -6408,7 +6411,32 @@ function onUniversalSegmentPromptMenu(sb, cmd) {
   else if (cmd === 'generate-force') onGenerateUniversalSegmentPrompt(sb, { forceWithoutReferenceImages: true })
   else if (cmd === 'polish') onPolishUniversalSegmentPromptStream(sb, {})
   else if (cmd === 'polish-force') onPolishUniversalSegmentPromptStream(sb, { forceWithoutReferenceImages: true })
+  else if (cmd === 'polish-note') onPolishUniversalSegmentWithNote(sb)
   else if (cmd === 'to-grok-video-tags') onUniversalSegmentToGrokVideoTags(sb)
+}
+
+/** 只提意见：弹框输入修改意见，交给大模型按意见润色（原文作为草稿传入，不会被丢掉） */
+async function onPolishUniversalSegmentWithNote(sb) {
+  if (!sb?.id) return
+  let note = ''
+  try {
+    const r = await ElMessageBox.prompt(
+      '直接写你的修改意见（例：炭盆挪到画面右侧、镜头再慢一点、她不要抬头、加一句布料摩擦声）。台词与总时长不会被改。',
+      '按意见润色全能提示词',
+      {
+        confirmButtonText: '开始润色',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputPlaceholder: '例：把炭盆移到榻的右侧，镜头推进再慢些，保持无对白',
+        inputValidator: (v) => (String(v || '').trim() ? true : '请填写修改意见'),
+      }
+    )
+    note = String(r?.value || '').trim()
+  } catch {
+    return
+  }
+  if (!note) return
+  await onPolishUniversalSegmentPromptStream(sb, { polishNote: note })
 }
 
 /** 全能模式：根据当前分镜结构化字段流式生成片段描述（NDJSON） */
@@ -6454,6 +6482,7 @@ async function onGenerateUniversalSegmentPrompt(sb, opts = {}) {
 async function onPolishUniversalSegmentPromptStream(sb, opts = {}) {
   if (!sb?.id || generatingUniversalSegmentIds.has(sb.id)) return
   const force = !!opts.forceWithoutReferenceImages
+  const polishNote = String(opts.polishNote || '').trim()
   const draft = sbUniversalSegmentTrimmed(sb)
   if (!draft) {
     ElMessage.warning('请先填写或生成片段描述后再润色')
@@ -6469,6 +6498,7 @@ async function onPolishUniversalSegmentPromptStream(sb, opts = {}) {
         duration: durationSec,
         draft_universal_segment_text: draft,
         field_overrides: buildUniversalSegmentFieldOverrides(sb),
+        ...(polishNote ? { polish_note: polishNote } : {}),
         ...(force ? { force_without_reference_images: true } : {}),
       },
       (delta) => {
@@ -6487,7 +6517,13 @@ async function onPolishUniversalSegmentPromptStream(sb, opts = {}) {
       const row = list.find((x) => Number(x.id) === Number(sb.id))
       if (row) row.universal_segment_text = text
     }
-    ElMessage.success(force ? '全能片段已强制润色并保存（无图模式）' : '全能片段提示词已润色并保存')
+    ElMessage.success(
+      polishNote
+        ? '已按你的意见润色并保存'
+        : force
+          ? '全能片段已强制润色并保存（无图模式）'
+          : '全能片段提示词已润色并保存'
+    )
   } catch (e) {
     ElMessage.error(e.message || '润色失败，请检查文本模型配置')
   } finally {

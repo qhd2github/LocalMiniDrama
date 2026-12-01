@@ -1477,6 +1477,7 @@ ADDITIONAL_POLISH_MODE (short drama enhancement — still MUST obey MULTI_BEAT_O
 - **Short drama rhythm**: vertical-drama density — stakes, micro-expressions, blocking, camera motion; distribute across beats when M>1.
 - **Inner monologue & dialogue**: brief 心想 / 「」 only when supported by DIALOGUE / NARRATION / SCRIPT / draft. When DIALOGUE_VERBATIM is present, **every** listed line must remain verbatim in 「」 after polish; rephrase motion/camera text freely but **not** quoted dialogue.
 - **Neighbors**: align entry/exit with NEIGHBOR_* ; no redundant retelling of the previous shot.
+- **USER_POLISH_NOTE (highest priority within hard constraints)**: when present, every clause must be visibly implemented in the「分镜k」lines. A requested position/placement change MUST appear with explicit 左/右/前/后/距离 wording; never silently keep the draft's original wording for the aspect the user asked to change. A position change requested by the note **overrides** PREV_UNIVERSAL_SEGMENT / LAYOUT_CONTRACT for this shot (treat the note as the newest fact). If a clause conflicts with a hard constraint (台词原文、总时长、@图片N 绑定、剧本事实), keep the constraint and implement the rest — do not skip the whole note.
 - Language: Chinese for子分镜 prose; lines 1–3 format as in base prompt; M must match line 2 and match the count of「分镜k」lines.`;
 }
 

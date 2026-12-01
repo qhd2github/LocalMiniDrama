@@ -4187,15 +4187,18 @@ function resolveH3RefContext(db, storyboardId, refCount) {
     names: [],
     styleEn: '',
     override: '',
+    emptyScene: false,
+    location: '',
   };
   if (!db || !storyboardId) return out;
   const hasImg = (r) => !!(r && (String(r.local_path || '').trim() || String(r.image_url || '').trim()));
   let sbId = Number(storyboardId);
   if (!Number.isFinite(sbId)) return out;
   try {
-    const sb = db.prepare('SELECT scene_id, characters, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
+    const sb = db.prepare('SELECT scene_id, characters, location, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
     if (!sb) return out;
     out.override = String(sb.h3_prompt_override || '').trim();
+    out.location = String(sb.location || '').trim();
     const roles = [];
     const names = [];
     if (sb.scene_id) {
@@ -4233,6 +4236,7 @@ function resolveH3RefContext(db, storyboardId, refCount) {
         names.push(String(p.name || '').trim());
       }
     } catch (_) {}
+    out.emptyScene = !roles.includes('character');
     if (roles.length) {
       if (n <= 0) n = roles.length;
       out.roles = roles.slice(0, n);
@@ -4362,6 +4366,8 @@ function buildH3PromptPreview(db, opts = {}) {
             refNames: ctx.names,
             styleEn: ctx.styleEn,
             durationSec,
+            emptyScene: ctx.emptyScene,
+            outdoor: h3U.looksOutdoor(ctx.location),
           })
         : (() => {
             const mode = h3U.h3ModeFor({
@@ -4369,7 +4375,14 @@ function buildH3PromptPreview(db, opts = {}) {
               hasLastFrame: !!sb.last_frame_image_id,
               refCount: 0,
             });
-            const r = h3U.toH3FieldsPrompt(text, { mode, durationSec, styleEn: ctx.styleEn, pictureCount: refCount });
+            const r = h3U.toH3FieldsPrompt(text, {
+              mode,
+              durationSec,
+              styleEn: ctx.styleEn,
+              pictureCount: refCount,
+              emptyScene: ctx.emptyScene,
+              outdoor: h3U.looksOutdoor(ctx.location),
+            });
             return { ok: true, mode: r.mode, promptText: r.prompt, warnings: r.warnings };
           })();
       return {
@@ -4396,6 +4409,8 @@ function buildH3PromptPreview(db, opts = {}) {
     refNames: ctx.names,
     styleEn: ctx.styleEn,
     durationSec,
+    emptyScene: ctx.emptyScene,
+    outdoor: h3U.looksOutdoor(ctx.location),
   });
   return {
     ok: out.ok !== false,
@@ -4518,6 +4533,8 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         refNames: h3Ctx.names,
         styleEn: h3Ctx.styleEn,
         durationSec: secondsParam,
+        emptyScene: h3Ctx.emptyScene,
+        outdoor: h3U.looksOutdoor(h3Ctx.location),
       });
       if (converted.ok) {
         positivePrompt = converted.promptJson;
@@ -4573,6 +4590,8 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         durationSec: secondsParam,
         styleEn: h3Ctx.styleEn,
         pictureCount: picCount,
+        emptyScene: h3Ctx.emptyScene,
+        outdoor: h3U.looksOutdoor(h3Ctx.location),
       });
       positivePrompt = converted.prompt;
       log.info('[ComfyUI视频] base 模式提示词已生成', { video_gen_id, mode, shots: converted.shots, pictures: picCount });

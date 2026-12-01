@@ -110,10 +110,20 @@ function stripDecorativeQuotes(text) {
 }
 
 /** 无对白时明确「不要人声」，否则 H3 会自己念白（对应官方 No voices 要求） */
-function defaultSoundscape(hasDialogue) {
+function defaultSoundscape(hasDialogue, opts = {}) {
+  const base = opts.outdoor ? 'Light outdoor ambience' : 'Natural room ambience';
   return hasDialogue
-    ? 'Natural room ambience with subtle physical action sounds continues throughout. Only the listed dialogue is voiced; no additional narration or voiceover.'
-    : 'Natural room ambience and soft physical action sounds continue throughout the clip. No voices.';
+    ? `${base} with subtle physical action sounds continues throughout. Only the listed dialogue is voiced; no additional narration or voiceover.`
+    : `${base} and soft physical action sounds continue throughout the clip. No voices.`;
+}
+
+/** 空镜硬约束：模型会自行往空场景里塞人，必须显式禁止 */
+const EMPTY_SCENE_EN =
+  'No people appear anywhere in this video; the location is filmed completely empty and no human figure, silhouette or reflection of a person enters the frame.';
+
+/** 室外场景关键词（决定默认环境声用 outdoor 还是 room ambience） */
+function looksOutdoor(location) {
+  return /院|庭|街|巷|山|林|路|桥|门|墙|外|野|河|湖|田|场|渡|关|城楼|廊/.test(String(location || ''));
 }
 
 const SPEAK_WORDS = '说|说道|道|问|答道|答|喊|吼|念|低语|嘟囔|嗓音|骂道|问道|喊道|笑着说|低声道';
@@ -326,8 +336,12 @@ function toH3FieldsPrompt(text, opts = {}) {
     align = `How the reference pictures align with the target video — <Picture 1> (from [Shot ${lastShotNo}]) aligns with the ${dur}-second mark of the target video.`;
   }
   const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
-  const desc = [styleSentence, parsed.extras.join(' '), ...shotLines].filter(Boolean).join(' ').replace(/\s{2,}/g, ' ').trim();
-  const soundscape = parsed.soundscape || defaultSoundscape(parsed.hasDialogue);
+  const desc = [styleSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', parsed.extras.join(' '), ...shotLines]
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const soundscape = parsed.soundscape || defaultSoundscape(parsed.hasDialogue, { outdoor: opts.outdoor });
   const music = parsed.music || 'N/A';
   const prompt = [
     align || null,
@@ -419,8 +433,12 @@ function toH3PromptJson(text, opts = {}) {
     .join(', ')}. Keep every subject consistent with its reference picture; no extra characters and no style drift.`;
 
   const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
-  const description = [styleSentence, parsed.extras.join(' '), ...shotLines].filter(Boolean).join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  const soundscape = parsed.soundscape || defaultSoundscape(parsed.hasDialogue);
+  const description = [styleSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', parsed.extras.join(' '), ...shotLines]
+    .filter(Boolean)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const soundscape = parsed.soundscape || defaultSoundscape(parsed.hasDialogue, { outdoor: opts.outdoor });
   const music = parsed.music || 'N/A';
 
   const json = {
@@ -496,4 +514,6 @@ module.exports = {
   cnNumber,
   buildStyleSentence,
   timecodeShort,
+  looksOutdoor,
+  EMPTY_SCENE_EN,
 };

@@ -1,23 +1,64 @@
 'use strict';
 
 /**
- * 「全能片段文案」→ MiniMax H3 结构化提示词。
+ * 「全能片段文案」→ MiniMax H3 提示词（按官方 base-en / ref-en 规范）。
  *
- * 项目里的全能模式（Seedance / 可灵 Omni 风格）用：
- *   - `@图片1` / `@图片2` 指参考图
- *   - `由以下 M 个分镜…` + `分镜1：3秒：…` 行
- *   - 台词直接写在文本里
- * H3 参考节点（ZealmanH3PickReferenceMedia.prompt）要的是 JSON：
- *   { subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music }
- * 其中参考图用 `<Picture N>` / `<Subject N>`，镜头时间轴用 `[Shot N] At 00:03.000`，对白用 `<d>[Chinese] …</d>`。
+ * 两种输出：
+ * - toH3FieldsPrompt: T2VA / I2VA / FL2VA / L2VA → 对齐说明（可选）+ 三字段
+ *   （integrated_multimodal_description / overall_soundscape / non_diegetic_music）
+ * - toH3PromptJson:  Ref2VA → 六段式（subject_definitions / summary / retention_analysis /
+ *   detailed_description / overall_soundscape / non_diegetic_music）
+ *
+ * 规范要点（官方 skills/h3-prompt-writing）：
+ * - 引用标签 <Subject N> / <Picture N> / <Video N> / <Audio N>，跨段保持一致
+ * - 第一镜不写时间戳；后续镜头 `[Shot N] At MM:SS.mmm,`，时间严格递增且落在时长内
+ * - 运镜写成英语自然句：类型 + 幅度 + 速度（幅度/速度可省）
+ * - 说话人固定 ID (S1)(S2)；对白放 <d>[Language] …</d>，身份与表演写在 <d> 外
+ * - 画外音必须用 says in an off-screen voiceover，并声明画内角色双唇闭合
+ * - 无对白的空镜：不出现说话人，并在 overall_soundscape 写 No voices
+ * - overall_soundscape 1–4 句英文（环境声/动作声/非语言人声），不重复对白与配乐
+ * - non_diegetic_music 1–3 句英文（配器/速度/节奏/力度），无配乐写 N/A
+ * - Ref2VA 的 summary 以方括号任务类型开头，如 [reference generation]
+ * - Ref2VA 的风格句写在 [Shot 1] 之前
  */
 
 const SHOT_LINE_RE = /^\s*(?:分镜|镜头|镜号|镜)\s*([0-9零一二三四五六七八九十百]+)\s*[:：]\s*(?:([0-9]+(?:\.[0-9]+)?)\s*秒|([0-9]+(?:\.[0-9]+)?)\s*s(?:ec)?)?\s*[:：]?\s*([\s\S]*)$/i;
 const SHOT_BRACKET_RE = /\[Shot\s*(\d+)\]\s*(?:At\s*([0-9:.]+))?[,\s]*([\s\S]*)/i;
 const DIALOGUE_RE = /(?:台词|对白|旁白|独白|画外音)\s*[:：]\s*([\s\S]+)$/;
-const SOUNDSCAPE_RE = /^\s*(?:音效|环境音|声音设计|配乐)\s*[:：]\s*([\s\S]+)$/;
+const SOUNDSCAPE_RE = /^\s*(?:音效|环境音|声音设计)\s*[:：]\s*([\s\S]+)$/;
+const BGM_RE = /^\s*(?:配乐|背景音乐|音乐)\s*[:：]\s*([\s\S]+)$/;
+const STYLE_LINE_RE = /^\s*(?:画面风格和类型|风格|画风)\s*[:：]\s*([\s\S]+)$/;
+const TASK_LINE_RE = /^\s*(?:主题|摘要|概要|一句话)\s*[:：]\s*([\s\S]+)$/;
 
 const CN_DIGITS = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+/** 中文风格词 → 英文（官方示例用 "live-action, cinematic" 这类风格词） */
+const STYLE_WORDS_EN = [
+  [/真人写实|实拍/, 'live-action'],
+  [/电影风格|电影感/, 'cinematic'],
+  [/高清画质|高清/, 'high-definition'],
+  [/中国历史古装剧|古装剧|古装/, 'Chinese historical period drama'],
+  [/唐宋/, 'Tang-Song dynasty'],
+  [/暖调|暖色/, 'warm color grading'],
+  [/冷调|冷色/, 'cool color grading'],
+  [/动漫|二次元/, '2D-animated'],
+  [/3D|三维/, '3D CG'],
+];
+
+/** 中文运镜 → 官方英语运镜句（类型 + 幅度 + 速度，幅度/速度按需） */
+const CAMERA_PHRASES = [
+  [/甩镜|急摇/, 'pans right at fast speed'],
+  [/推近|推进|推镜|缓推|急推/, 'pushes in with small amplitude at slow speed'],
+  [/拉远|拉开|后拉|拉镜/, 'pulls out with small amplitude at slow speed'],
+  [/横摇|摇镜|横移|平移/, 'pans horizontally at slow speed'],
+  [/跟拍|跟随|跟镜|随行/, 'tracks the moving subject'],
+  [/环绕|绕拍/, 'arcs around the subject at slow speed'],
+  [/升降|升镜|降镜|下压|升起/, 'pedestals at slow speed'],
+  [/仰拍/, 'tilts up slowly'],
+  [/俯拍|俯视/, 'tilts down slowly'],
+  [/固定|静止|定住/, 'holds a static shot'],
+  [/变焦|拉焦/, 'zooms in'],
+];
 
 function cnNumber(raw) {
   const s = String(raw || '').trim();
@@ -30,7 +71,7 @@ function cnNumber(raw) {
   return CN_DIGITS[s] != null ? CN_DIGITS[s] : null;
 }
 
-/** 00:03.000 形式的绝对时间码 */
+/** 00:03.500 形式（镜头切换时间戳：MM:SS.mmm） */
 function timecode(seconds) {
   const total = Math.max(0, Math.round(Number(seconds) * 1000) / 1000);
   const m = Math.floor(total / 60);
@@ -38,7 +79,12 @@ function timecode(seconds) {
   return `${String(m).padStart(2, '0')}:${s.toFixed(3).padStart(6, '0')}`;
 }
 
-/** 解析 @图片N → <Picture N>（N 超出参考图数量时保留原文并给出警告） */
+/** 对齐说明里的 S.SS（两位小数） */
+function timecodeShort(seconds) {
+  return (Math.round(Math.max(0, Number(seconds) || 0) * 100) / 100).toFixed(2);
+}
+
+/** 解析 @图片N → <Picture N>；超范围保留原文并告警 */
 function replacePictureRefs(text, refCount, warnings) {
   return String(text || '').replace(/@\s*图\s*片\s*(\d+)/g, (m, n) => {
     const idx = Number(n);
@@ -49,67 +95,268 @@ function replacePictureRefs(text, refCount, warnings) {
 }
 
 /**
- * 去掉「装饰性引号」：贴纸文字、拟声词（"旧物"、"啪"、"咔"）不是台词。
- * H3 是音视频联合生成，正文里带引号的短片段很容易被当成台词念出来/对口型。
- * 只有当引号前 12 个字内出现「说/道/喊/问/答/嗓音/台词/对白/念」时才保留（那是真台词）。
+ * 去掉装饰性引号（贴纸文字/拟声词），真台词保留引号。
+ * H3 是音视频联合生成，引号短片段很容易被当成台词念出来。
  */
 const QUOTE_RE = /["“]([^"”\n]{1,8})["”]/g;
-const SPEAK_BEFORE_RE = /(?:说|道|喊|问|答|骂|吼|念|嘟囔|低语|嗓音|台词|对白|旁白)\s*[:：]?\s*$/;
+const SPEAK_BEFORE_RE = /(?:说|道|喊|问|答|骂|吼|念|嘟囔|低语|嗓音|台词|对白|旁白|voiceover|says)\s*[:：]?\s*$/;
 
 function stripDecorativeQuotes(text) {
   return String(text || '').replace(QUOTE_RE, (m, inner, offset, whole) => {
     const before = String(whole).slice(Math.max(0, offset - 14), offset);
-    if (SPEAK_BEFORE_RE.test(before)) return m; // 真台词，保留
-    return inner; // 装饰性引号 → 去掉引号
+    if (SPEAK_BEFORE_RE.test(before)) return m;
+    return inner;
   });
+}
+
+/** 无对白时明确「不要人声」，否则 H3 会自己念白（对应官方 No voices 要求） */
+function defaultSoundscape(hasDialogue) {
+  return hasDialogue
+    ? 'Natural room ambience with subtle physical action sounds continues throughout. Only the listed dialogue is voiced; no additional narration or voiceover.'
+    : 'Natural room ambience and soft physical action sounds continue throughout the clip. No voices.';
+}
+
+const SPEAK_WORDS = '说|说道|道|问|答道|答|喊|吼|念|低语|嘟囔|嗓音|骂道|问道|喊道|笑着说|低声道';
+const INLINE_SPEAK_RE = new RegExp(
+  `(?:${SPEAK_WORDS})([^"“”\\n]{0,16})["“]([^"”]{1,200})["”]`,
+  'g'
+);
+
+/** 中文表演方式词 → 英文 delivery（写在 <d> 外） */
+const TONE_WORDS_EN = [
+  [/温和/, 'warm'],
+  [/带笑|含笑/, 'smiling'],
+  [/带嗔|嗔/, 'lightly chiding'],
+  [/平缓|平稳/, 'even'],
+  [/沙哑/, 'hoarse'],
+  [/低沉/, 'low'],
+  [/冷淡|冷冷/, 'cold'],
+  [/急促/, 'hurried'],
+  [/轻声|小声|低语/, 'soft'],
+  [/淡淡/, 'flat'],
+  [/厉声|压着嗓子/, 'low and firm'],
+];
+
+function tonePhrase(zh) {
+  const hits = [];
+  for (const [re, en] of TONE_WORDS_EN) if (re.test(String(zh || ''))) hits.push(en);
+  if (!hits.length) return '';
+  return ` with a ${hits.join(', ')} tone`;
 }
 
 /**
- * 音频约束：没有对白时必须明确「不要人声」，否则 H3 会自己加点说话/念白。
+ * 行内台词 → 「<Subject k> (Sx) says<delivery>, <d>[Chinese] …</d>」
+ * 说话人取同句内最近出现的 <Picture N> / <Subject N>；找不到时用稳定的 voice 描述 + (Sx)
  */
-function defaultSoundscape(hasDialogue) {
-  return hasDialogue
-    ? '仅保留台词人声与现场环境声、动作音效；不要旁白、不要额外配音、不要念出画面文字'
-    : '仅保留现场环境声与动作音效（Foley）；不要人声、不要旁白、不要念白、不要念出画面中的任何文字';
-}
-
-const INLINE_SPEAK_RE = /((?:说|道|问|答|喊|吼|念|低语|嘟囔|嗓音|骂道|问道|喊道)\s*[:：]?\s*)["“]([^"”]{1,200})["”]/g;
-
-/** 行内台词（他低声说："…"）→ 包成 <d>[Chinese] …</d>，H3 才知道这句要念出来 */
-function wrapInlineDialogue(line) {
+function wrapInlineDialogue(line, ctx) {
   const text = String(line || '');
-  if (!INLINE_SPEAK_RE.test(text)) return text;
+  let out = '';
+  let last = 0;
   INLINE_SPEAK_RE.lastIndex = 0;
-  return text.replace(INLINE_SPEAK_RE, (m, prefix, inner) => {
+  let m;
+  while ((m = INLINE_SPEAK_RE.exec(text)) !== null) {
+    const [whole, manner, inner] = m;
     const raw = String(inner || '').trim();
-    if (!raw) return m;
-    return `${prefix}<d>[Chinese] ${raw}</d>`;
-  });
+    if (!raw) continue;
+    const start = m.index;
+    const before = text.slice(0, start);
+    const speaker = pickSpeaker(before, ctx);
+    // 说话人标签前的 <Picture N> 是重复的，去掉（保留 <Subject N> (Sx)）
+    let pre = text.slice(last, start);
+    const sub = speaker.match(/^<Subject (\d+)>/);
+    if (sub) pre = pre.replace(new RegExp(`<(?:Picture|Subject) ${sub[1]}>\\s*$`), '');
+    out += pre + `${speaker} says${tonePhrase(manner)}, <d>[Chinese] ${raw}</d>`;
+    last = start + whole.length;
+  }
+  return out + text.slice(last);
 }
 
-function wrapDialogue(line) {
+/** 取同句内最近的引用标签作为说话人；同一个人固定同一个 (Sx) */
+function pickSpeaker(beforeText, ctx) {
+  const s = String(beforeText || '');
+  const m = [...s.matchAll(/<(?:Picture|Subject)\s+(\d+)>/g)].pop();
+  if (m) {
+    const idx = Number(m[1]);
+    const key = `p${idx}`;
+    if (!ctx.speakers.has(key)) ctx.speakers.set(key, ctx.speakers.size + 1);
+    return `<Subject ${idx}> (S${ctx.speakers.get(key)})`;
+  }
+  const key = 'unknown';
+  if (!ctx.speakers.has(key)) ctx.speakers.set(key, ctx.speakers.size + 1);
+  return `The speaker (S${ctx.speakers.get(key)})`;
+}
+
+function wrapDialogue(line, ctx) {
   const m = String(line).match(DIALOGUE_RE);
   if (!m) return line;
   const raw = m[1].trim().replace(/^["“'”]([\s\S]*?)["”"”']$/, '$1').trim();
   if (!raw) return line;
-  return `<d>[Chinese] ${raw}</d>`;
+  const key = 'narration';
+  if (!ctx.speakers.has(key)) ctx.speakers.set(key, ctx.speakers.size + 1);
+  const id = `S${ctx.speakers.get(key)}`;
+  const isVoiceover = /旁白|画外音|独白/.test(line);
+  return isVoiceover
+    ? `The narrator (${id}) says in an off-screen voiceover: <d>[Chinese] ${raw}</d> while all on-screen characters keep their lips completely closed.`
+    : `<d>[Chinese] ${raw}</d>`;
+}
+
+/** 从「画面风格和类型: …」提取英文风格句 */
+function buildStyleSentence(styleRaw, styleEn) {
+  const zh = String(styleRaw || '').trim();
+  const en = String(styleEn || '').trim();
+  if (en) return `The target video is in a ${en.replace(/[.。]$/, '')} style.`;
+  const hits = [];
+  for (const [re, word] of STYLE_WORDS_EN) if (re.test(zh)) hits.push(word);
+  const phrase = hits.length ? hits.slice(0, 3).join(', ') : 'live-action, cinematic';
+  return `The target video is in a ${phrase} style.`;
+}
+
+/** 中文场景里的运镜关键词 → 官方英语运镜句（避免重复叠加） */
+function buildCameraSentence(text) {
+  const s = String(text || '');
+  for (const [re, phrase] of CAMERA_PHRASES) {
+    if (re.test(s)) return `The camera ${phrase}.`;
+  }
+  return '';
+}
+
+function normalizeRoles(roles, refCount) {
+  const out = [];
+  for (let i = 0; i < Math.max(0, refCount || 0); i += 1) {
+    const r = String((roles && roles[i]) || '').toLowerCase();
+    out.push(r === 'environment' || r === 'scene' ? 'environment' : r === 'prop' || r === 'object' ? 'prop' : r ? 'character' : i === 0 ? 'environment' : 'character');
+  }
+  return out;
 }
 
 /**
- * @param {string} text 全能片段文案
- * @param {{ refCount?: number, refRoles?: string[] }} [opts] refRoles: environment | character | prop
- * @returns {{ ok: boolean, promptJson?: string, summary?: string, shots?: number, warnings: string[], error?: string }}
+ * 解析全能文案：风格行 / 音效行 / 配乐行 / 镜头行 / 其余正文
+ * @returns {{styleRaw:string, soundscape:string, music:string, shots:{no:number,sec:number|null,text:string}[], extras:string[], hasDialogue:boolean}}
+ */
+function parseSegmentText(text, refCount, warnings) {
+  const raw = replacePictureRefs(String(text || '').replace(/\r\n/g, '\n'), refCount, warnings);
+  const out = { styleRaw: '', soundscape: '', music: '', shots: [], extras: [], hasDialogue: false };
+  const lines = raw.split('\n');
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    const style = t.match(STYLE_LINE_RE);
+    if (style) {
+      out.styleRaw = style[1].trim();
+      continue;
+    }
+    const sound = t.match(SOUNDSCAPE_RE);
+    if (sound) {
+      out.soundscape = sound[1].trim();
+      continue;
+    }
+    const music = t.match(BGM_RE);
+    if (music) {
+      out.music = music[1].trim();
+      continue;
+    }
+    const m1 = t.match(SHOT_LINE_RE);
+    const m2 = t.match(SHOT_BRACKET_RE);
+    if (m1) {
+      const no = cnNumber(m1[1]);
+      const sec = m1[2] || m1[3] ? Number(m1[2] || m1[3]) : null;
+      out.shots.push({ no: Number.isFinite(no) && no > 0 ? no : out.shots.length + 1, sec, text: (m1[4] || '').trim() });
+      continue;
+    }
+    if (m2) {
+      const sec = m2[2] && /:/.test(m2[2]) ? Number(m2[2].split(':')[0]) * 60 + Number(m2[2].split(':')[1]) : null;
+      out.shots.push({ no: Number(m2[1]) || out.shots.length + 1, sec, text: (m2[3] || '').trim() });
+      continue;
+    }
+    if (TASK_LINE_RE.test(t)) {
+      out.extras.push(t.replace(TASK_LINE_RE, '$1').trim());
+      continue;
+    }
+    out.extras.push(t);
+  }
+  INLINE_SPEAK_RE.lastIndex = 0;
+  const inlineSpoken = INLINE_SPEAK_RE.test(raw);
+  INLINE_SPEAK_RE.lastIndex = 0;
+  out.hasDialogue = inlineSpoken || /(?:台词|对白|旁白|独白|画外音)\s*[:：]/.test(raw);
+  // 模板行不是内容，不要进 detailed_description
+  out.extras = out.extras.filter((l) => !/^生成一个由以下\s*\d*\s*个分镜组成的视频/.test(l) && !/^本片段以首张参考图/.test(l));
+  // 无镜头行（自由文本/旧提示词）时合成一个镜头，避免 detailed_description 里没有 [Shot 1]
+  if (!out.shots.length && out.extras.length) {
+    out.shots.push({ no: 1, sec: null, text: out.extras.splice(0).join(' ').trim() });
+  }
+  return out;
+}
+
+/** 单行镜头正文 → [Shot k] 行（第一镜无时间戳，后续递增；含说话人/对白/运镜） */
+function buildShotLine(shot, index, cursor, ctx) {
+  const head = index === 0 ? `[Shot ${shot.no}]` : `[Shot ${shot.no}] At ${timecode(cursor)},`;
+  // 台词先包 <d>（否则引号会被当装饰性引号拆掉），再去装饰性引号
+  const cleaned = wrapDialogue(wrapInlineDialogue(shot.text, ctx), ctx).replace(/无对白[。.]?/g, '').trim();
+  let body = stripDecorativeQuotes(cleaned);
+  const cam = buildCameraSentence(shot.text);
+  if (cam && !/The camera /.test(body)) body = `${body} ${cam}`.trim();
+  return `${head} ${body}`.trim();
+}
+
+/**
+ * T2VA / I2VA / FL2VA / L2VA：对齐说明（按模式）+ 三字段
+ * @param {string} text 全能文案
+ * @param {{durationSec?:number, mode?:'T2VA'|'I2VA'|'FL2VA'|'L2VA', styleEn?:string, pictureCount?:number}} opts
+ */
+function toH3FieldsPrompt(text, opts = {}) {
+  const warnings = [];
+  const mode = String(opts.mode || 'T2VA').toUpperCase();
+  const durationSec = Number(opts.durationSec) > 0 ? Number(opts.durationSec) : 5;
+  const parsed = parseSegmentText(text, Number(opts.pictureCount) || 0, warnings);
+  const ctx = { speakers: new Map() };
+  let cursor = 0;
+  const shotLines = parsed.shots.map((s, i) => {
+    const line = buildShotLine(s, i, cursor, ctx);
+    if (s.sec && s.sec > 0) cursor += s.sec;
+    return line;
+  });
+  const lastShotNo = parsed.shots.length || 1;
+  const dur = timecodeShort(durationSec);
+  let align = '';
+  if (mode === 'I2VA') {
+    align = 'For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.';
+  } else if (mode === 'FL2VA') {
+    align = `How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from [Shot ${lastShotNo}]) aligns with the ${dur}-second mark of the target video.`;
+  } else if (mode === 'L2VA') {
+    align = `How the reference pictures align with the target video — <Picture 1> (from [Shot ${lastShotNo}]) aligns with the ${dur}-second mark of the target video.`;
+  }
+  const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
+  const desc = [styleSentence, parsed.extras.join(' '), ...shotLines].filter(Boolean).join(' ').replace(/\s{2,}/g, ' ').trim();
+  const soundscape = parsed.soundscape || defaultSoundscape(parsed.hasDialogue);
+  const music = parsed.music || 'N/A';
+  const prompt = [
+    align || null,
+    // 官方要求：对齐说明后空一行再进三字段
+    align ? '' : null,
+    `integrated_multimodal_description: ${desc}`,
+    '',
+    `overall_soundscape: ${soundscape}`,
+    '',
+    `non_diegetic_music: ${music}`,
+  ]
+    .filter((x) => x !== null)
+    .join('\n');
+  return { ok: true, mode, prompt, warnings, shots: parsed.shots.length, hasDialogue: parsed.hasDialogue };
+}
+
+/**
+ * Ref2VA 六段式
+ * @param {string} text 全能文案
+ * @param {{refCount?:number, refRoles?:string[], refNames?:string[], styleEn?:string, durationSec?:number, refUsage?:'guidance'|'keyframe'}} opts
  */
 function toH3PromptJson(text, opts = {}) {
   const warnings = [];
   const raw = String(text || '').trim();
   if (!raw) return { ok: false, error: '全能文案为空', warnings };
   const refCount = Number(opts.refCount) > 0 ? Number(opts.refCount) : 0;
-  const roles = Array.isArray(opts.refRoles) && opts.refRoles.length
-    ? opts.refRoles
-    : Array.from({ length: refCount }, (_, i) => (i === 0 ? 'environment' : 'character'));
+  const roles = normalizeRoles(opts.refRoles, refCount || (opts.refRoles || []).length);
+  const names = Array.isArray(opts.refNames) ? opts.refNames : [];
 
-  // 1) 参考图记号：引用的 N 超过实际参考图数量 → 直接报错（不生成）
   const indexes = Array.from(raw.matchAll(/@\s*图\s*片\s*(\d+)/g)).map((m) => Number(m[1]));
   const maxIndex = indexes.length ? Math.max(...indexes) : 0;
   if (maxIndex > refCount) {
@@ -122,103 +369,111 @@ function toH3PromptJson(text, opts = {}) {
       warnings,
     };
   }
-  let body = replacePictureRefs(raw.replace(/\r\n/g, '\n'), refCount, warnings);
 
-  // 2) 镜头行 → [Shot N] At 00:0X.000
-  const lines = body.split('\n');
-  const out = [];
-  let shotIndex = 0;
-  let cursorSec = 0;
-  let soundscape = '';
-  let hasShot = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      out.push('');
-      continue;
-    }
-    const sound = trimmed.match(SOUNDSCAPE_RE);
-    if (sound) {
-      soundscape = sound[1].trim();
-      continue;
-    }
-    let shotNo = null;
-    let durSec = null;
-    let content = '';
-    const m1 = trimmed.match(SHOT_LINE_RE);
-    const m2 = trimmed.match(SHOT_BRACKET_RE);
-    if (m1) {
-      shotNo = cnNumber(m1[1]);
-      durSec = m1[2] || m1[3] ? Number(m1[2] || m1[3]) : null;
-      content = (m1[4] || '').trim();
-    } else if (m2) {
-      shotNo = Number(m2[1]);
-      if (m2[2] && /:/.test(m2[2])) {
-        const [mm, ss] = m2[2].split(':');
-        durSec = null;
-        cursorSec = Number(mm) * 60 + Number(ss);
-      }
-      content = (m2[3] || '').trim();
-    }
-    if (shotNo != null) {
-      hasShot = true;
-      shotIndex = Number.isFinite(shotNo) && shotNo > 0 ? shotNo : shotIndex + 1;
-      // 时间码是「该镜头的起始时间」：先标注，再累加时长
-      const head = `[Shot ${shotIndex}] At ${timecode(cursorSec)}`;
-      if (durSec && durSec > 0) cursorSec += durSec;
-      const textPart = wrapDialogue(wrapInlineDialogue(stripDecorativeQuotes(content)));
-      out.push(`${head}${textPart ? `, ${textPart}` : ''}`);
-      continue;
-    }
-    out.push(wrapDialogue(wrapInlineDialogue(stripDecorativeQuotes(trimmed))));
-  }
-  body = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const parsed = parseSegmentText(raw, refCount, warnings);
+  const ctx = { speakers: new Map() };
+  let cursor = 0;
+  const shotLines = parsed.shots.map((s, i) => {
+    const line = buildShotLine(s, i, cursor, ctx);
+    if (s.sec && s.sec > 0) cursor += s.sec;
+    return line;
+  });
 
-  // 3) summary：优先取「主题/摘要/概要」行，否则取首个非镜头行
-  const summaryLine =
-    lines.map((l) => l.trim()).find((l) => /^(?:主题|摘要|概要|一句话)\s*[:：]/.test(l)) ||
-    lines.map((l) => l.trim()).find((l) => l && !SHOT_LINE_RE.test(l) && !SOUNDSCAPE_RE.test(l)) ||
-    raw.slice(0, 120);
-  const summary = replacePictureRefs(
-    summaryLine.replace(/^(?:主题|摘要|概要|一句话)\s*[:：]\s*/, ''),
-    refCount,
-    warnings
-  ).slice(0, 300);
-
-  // 4) 参考图/主体定义
-  const subjectDefinitions = roles.slice(0, refCount || roles.length).map((role, i) => {
+  // subject_definitions：按角色给出官方措辞（人物 / 环境 / 道具）
+  const subjectDefinitions = roles.map((role, i) => {
     const n = i + 1;
+    const name = String(names[i] || '').trim();
+    const who = name ? ` (${name})` : '';
     if (role === 'environment') {
-      return `<Subject ${n}> is the environment/location in <Picture ${n}>; keep its architecture, furnishing, props, lighting and atmosphere consistent.`;
+      return `<Subject ${n}> is the environment/location in <Picture ${n}>${who}, including its architecture, furnishing, props, lighting and atmosphere.`;
     }
     if (role === 'prop') {
-      return `<Subject ${n}> is the object/prop in <Picture ${n}>; keep its shape, material, color and details consistent.`;
+      return `<Subject ${n}> is the object in <Picture ${n}>${who}; keep its shape, material, colour and details consistent.`;
     }
-    return `<Subject ${n}> is the person in <Picture ${n}>; keep face, hairstyle, body shape and costume consistent with the reference picture.`;
+    return `<Subject ${n}> is the person in <Picture ${n}>${who}; keep face, hairstyle, body shape and costume consistent.`;
   });
 
-  const retentionAnalysis = subjectDefinitions.map((def, i) => {
+  // retention_analysis：按该 Subject 实际出现在哪些镜头给出分镜列表 + 关系标记
+  const retentionAnalysis = roles.map((role, i) => {
     const n = i + 1;
-    const role = roles[i] || 'character';
-    return `<Subject ${n}> (${role}): fully_preserved - ${def.replace(/^<Subject \d+> /, '')}`;
+    const shotHits = shotLines
+      .filter((line) => new RegExp(`<(?:Subject|Picture)\\s+${n}>`).test(line))
+      .map((line) => (line.match(/^\[Shot (\d+)\]/) || [])[1])
+      .filter(Boolean);
+    const where = shotHits.length ? `appears in ${shotHits.map((s) => `[Shot ${s}]`).join(', ')}` : 'not referenced in the shot text';
+    const marker = shotHits.length ? 'fully_preserved' : 'weak_reference';
+    if (role === 'environment') {
+      return `<Subject ${n}> (${where}): ${marker} - the location, furnishing, props and lighting of <Picture ${n}> are retained.`;
+    }
+    if (role === 'prop') {
+      return `<Subject ${n}> (${where}): ${marker} - the shape, material and colour of <Picture ${n}> are retained.`;
+    }
+    return `<Subject ${n}> (${where}): ${marker} - the identity, hairstyle and costume of <Picture ${n}> are retained.`;
   });
+
+  const durationSec = Number(opts.durationSec) > 0 ? Number(opts.durationSec) : 5;
+  const taskType = opts.refUsage === 'keyframe' ? 'reference generation + keyframe completion' : 'reference generation';
+  const roleLabel = (r) => (r === 'environment' ? 'environment' : r === 'prop' ? 'prop' : 'character');
+  const summary = `[${taskType}] The target video is a ${durationSec}-second clip composed of ${parsed.shots.length || 1} shot(s), generated from ${refCount} reference picture(s): ${roles
+    .map((r, i) => `<Subject ${i + 1}> as the ${roleLabel(r)}`)
+    .join(', ')}. Keep every subject consistent with its reference picture; no extra characters and no style drift.`;
+
+  const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
+  const description = [styleSentence, parsed.extras.join(' '), ...shotLines].filter(Boolean).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const soundscape = parsed.soundscape || defaultSoundscape(parsed.hasDialogue);
+  const music = parsed.music || 'N/A';
 
   const json = {
-    subject_definitions: subjectDefinitions,
+    subject_definitions: subjectDefinitions.join('\n'),
     summary,
-    retention_analysis: retentionAnalysis,
-    detailed_description: body,
-    overall_soundscape: soundscape || defaultSoundscape(/<d>/.test(body)),
-    non_diegetic_music: 'N/A',
+    retention_analysis: retentionAnalysis.join('\n'),
+    detailed_description: description,
+    overall_soundscape: soundscape,
+    non_diegetic_music: music,
   };
   return {
     ok: true,
+    mode: 'Ref2VA',
     promptJson: JSON.stringify(json),
+    promptText: formatRef2vaText(json),
     summary,
-    shots: shotIndex,
-    hasShot,
+    shots: parsed.shots.length,
+    hasDialogue: parsed.hasDialogue,
     warnings,
   };
+}
+
+/** 六段式的人类可读文本（预览/手工编辑用，顺序即官方顺序） */
+function formatRef2vaText(json) {
+  return [
+    'subject_definitions:',
+    json.subject_definitions,
+    '',
+    'summary:',
+    json.summary,
+    '',
+    'retention_analysis:',
+    json.retention_analysis,
+    '',
+    'detailed_description:',
+    json.detailed_description,
+    '',
+    'overall_soundscape:',
+    json.overall_soundscape,
+    '',
+    'non_diegetic_music:',
+    json.non_diegetic_music,
+  ].join('\n');
+}
+
+/** 依据关键帧与参考图数量判定 H3 模式 */
+function h3ModeFor({ hasFirstFrame, hasLastFrame, refCount } = {}) {
+  const refs = Number(refCount) || 0;
+  if (refs > 0) return 'Ref2VA';
+  if (hasFirstFrame && hasLastFrame) return 'FL2VA';
+  if (hasFirstFrame) return 'I2VA';
+  if (hasLastFrame) return 'L2VA';
+  return 'T2VA';
 }
 
 /** 提取全能文案里引用的参考图序号（去重升序） */
@@ -229,6 +484,9 @@ function extractRefIndexes(text) {
 
 module.exports = {
   toH3PromptJson,
+  toH3FieldsPrompt,
+  h3ModeFor,
+  formatRef2vaText,
   stripDecorativeQuotes,
   wrapInlineDialogue,
   defaultSoundscape,
@@ -236,4 +494,6 @@ module.exports = {
   timecode,
   replacePictureRefs,
   cnNumber,
+  buildStyleSentence,
+  timecodeShort,
 };

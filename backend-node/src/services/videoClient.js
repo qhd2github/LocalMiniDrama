@@ -4173,6 +4173,90 @@ function parseVideoShortSide(resolution) {
   return m ? Number(m[1]) : 0;
 }
 
+/**
+ * 解析 H3 提示词所需的上下文（与前端 collectSbOmniReferenceAbsoluteUrls 顺序一致：场景 → 角色 → 道具）：
+ * - roles：每张参考图的角色（environment / character / prop），修正「道具被当人物」的老问题
+ * - names：角色/道具名，用于 <Subject N> 定义
+ * - styleEn：项目/剧集英文风格词（官方要求风格句在 [Shot 1] 之前）
+ * - override：用户在「H3 提示词详情」里手工改过的最终提示词
+ */
+function resolveH3RefContext(db, storyboardId, refCount) {
+  let n = Math.max(0, Number(refCount) || 0);
+  const out = {
+    roles: Array.from({ length: n }, (_, i) => (i === 0 ? 'environment' : 'character')),
+    names: [],
+    styleEn: '',
+    override: '',
+  };
+  if (!db || !storyboardId) return out;
+  const hasImg = (r) => !!(r && (String(r.local_path || '').trim() || String(r.image_url || '').trim()));
+  let sbId = Number(storyboardId);
+  if (!Number.isFinite(sbId)) return out;
+  try {
+    const sb = db.prepare('SELECT scene_id, characters, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
+    if (!sb) return out;
+    out.override = String(sb.h3_prompt_override || '').trim();
+    const roles = [];
+    const names = [];
+    if (sb.scene_id) {
+      const sc = db.prepare('SELECT location, local_path, image_url FROM scenes WHERE id = ?').get(sb.scene_id);
+      if (hasImg(sc)) {
+        roles.push('environment');
+        names.push(String(sc.location || '').trim().slice(0, 16));
+      }
+    }
+    let charIds = [];
+    try {
+      const arr = JSON.parse(sb.characters || '[]');
+      charIds = (Array.isArray(arr) ? arr : [])
+        .map((x) => (x && typeof x === 'object' ? Number(x.id) : Number(x)))
+        .filter((x) => Number.isFinite(x));
+    } catch (_) {}
+    for (const cid of charIds) {
+      const c = db.prepare('SELECT name, local_path, image_url FROM characters WHERE id = ? AND deleted_at IS NULL').get(cid);
+      if (hasImg(c)) {
+        roles.push('character');
+        names.push(String(c.name || '').trim());
+      }
+    }
+    try {
+      const propRows = db
+        .prepare(
+          `SELECT p.name, p.local_path, p.image_url FROM storyboard_props sp
+           JOIN props p ON p.id = sp.prop_id AND p.deleted_at IS NULL
+           WHERE sp.storyboard_id = ? ORDER BY sp.prop_id ASC`
+        )
+        .all(sbId);
+      for (const p of propRows) {
+        if (!hasImg(p)) continue;
+        roles.push('prop');
+        names.push(String(p.name || '').trim());
+      }
+    } catch (_) {}
+    if (roles.length) {
+      if (n <= 0) n = roles.length;
+      out.roles = roles.slice(0, n);
+      out.names = names.slice(0, n);
+      while (out.roles.length < n) out.roles.push(out.roles.length ? 'character' : 'environment');
+    }
+  } catch (_) {}
+  try {
+    const { loadConfig } = require('../config');
+    const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
+    const dramaRow = db
+      .prepare(
+        `SELECT d.title, d.genre, d.style, d.metadata FROM storyboards s
+         JOIN episodes e ON e.id = s.episode_id
+         JOIN dramas d ON d.id = e.drama_id
+         WHERE s.id = ?`
+      )
+      .get(sbId);
+    const cfg = mergeCfgStyleWithDrama(loadConfig(), dramaRow || {});
+    out.styleEn = String(cfg?.style?.default_style_en || cfg?.style?.default_style || '').trim();
+  } catch (_) {}
+  return out;
+}
+
 function computeComfyVideoSize(aspectRatio, resolution, settings) {
   const ratio = String(aspectRatio || '').replace(/：/g, ':').trim();
   let short = parseVideoShortSide(resolution) || Number(settings.default_short_side) || 480;
@@ -4233,41 +4317,98 @@ function h3AspectRatioLabel(aspectRatio) {
   return map[r] || '9:16 (Portrait Widescreen)';
 }
 
-/**
- * 把项目的自由文本提示词包装成 H3 参考节点的结构化 JSON。
- * H3 期望 { subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music }
- * 参考图顺序：1=场景/环境，2..=角色。
- */
-function buildH3ReferencePrompt(userPrompt, refRoles) {
-  const roles = Array.isArray(refRoles) ? refRoles : [];
-  const subjectDefs = roles.map((role, i) => {
-    const idx = i + 1;
-    if (role === 'environment') {
-      return `<Subject ${idx}> is the environment/location shown in <Picture ${idx}>, keep its architecture, props, lighting and atmosphere consistent.`;
-    }
-    return `<Subject ${idx}> is the person shown in <Picture ${idx}>, keep face, hairstyle, body shape and costume consistent with the reference picture.`;
-  });
-  const retention = roles.map((role, i) => {
-    const idx = i + 1;
-    return role === 'environment'
-      ? `<Subject ${idx}> (environment): fully_preserved - keep the same room/location layout, props and light mood as <Picture ${idx}>.`
-      : `<Subject ${idx}> (character): fully_preserved - keep the same face, hair and costume as <Picture ${idx}>.`;
-  });
-  const promptText = String(userPrompt || '').trim() || 'cinematic shot following the reference pictures';
-  return JSON.stringify(
-    {
-      subject_definitions: subjectDefs,
-      summary: promptText,
-      retention_analysis: retention,
-      detailed_description: `${promptText}
 
-Use <Picture 1..${roles.length}> as the identity/appearance reference; keep every subject consistent with its reference picture, no extra characters, no style drift.`,
-      overall_soundscape: '',
-      non_diegetic_music: 'N/A',
-    },
-    null,
-    0
-  );
+
+/**
+ * 预览「最终提交给 ComfyUI 的 H3 提示词」：与真正生成走同一套转换，但不提交任务。
+ * @returns {{ok:boolean, mode:string, prompt:string, json?:string, override:string, refs:{role:string,name:string}[], model:string, workflow?:string, error?:string}}
+ */
+function buildH3PromptPreview(db, opts = {}) {
+  const h3U = require('./h3UniversalPrompt');
+  const workflowStore = require('./comfyuiWorkflow');
+  const storyboardId = Number(opts.storyboard_id || opts.storyboardId || 0);
+  if (!storyboardId) return { ok: false, error: '缺少 storyboard_id' };
+  const sb = db.prepare('SELECT * FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(storyboardId);
+  if (!sb) return { ok: false, error: '分镜不存在' };
+
+  const ctx = resolveH3RefContext(db, storyboardId);
+  const refCount = ctx.roles.length;
+  const durationSec = Number(opts.duration) > 0 ? Number(opts.duration) : Number(sb.duration) || 5;
+  const text = String(
+    opts.universal_segment_text != null && String(opts.universal_segment_text).trim() !== ''
+      ? opts.universal_segment_text
+      : sb.creation_mode === 'universal' && sb.universal_segment_text
+        ? sb.universal_segment_text
+        : sb.video_prompt || sb.universal_segment_text || ''
+  ).trim();
+
+  // 判定工作流是否为 H3 参考节点（Ref2VA）
+  let model = String(opts.model || '').trim();
+  let workflowName = '';
+  try {
+    if (!model) {
+      const cfg = getDefaultVideoConfig(db);
+      model = String(pickModelId(cfg && cfg.default_model) || getModelFromConfig(cfg) || '').trim();
+    }
+    const row = model ? workflowStore.findWorkflowByName(db, model, 'video') || workflowStore.findWorkflowByName(db, model) : null;
+    if (row) {
+      workflowName = row.name;
+      const parsed = workflowStore.parseRow(row);
+      const isRef = !!(parsed && Object.values(parsed.workflow || {}).find((n) => n && n.class_type === 'ZealmanH3PickReferenceMedia'));
+      const out = isRef
+        ? h3U.toH3PromptJson(text, {
+            refCount,
+            refRoles: ctx.roles,
+            refNames: ctx.names,
+            styleEn: ctx.styleEn,
+            durationSec,
+          })
+        : (() => {
+            const mode = h3U.h3ModeFor({
+              hasFirstFrame: !!sb.first_frame_image_id,
+              hasLastFrame: !!sb.last_frame_image_id,
+              refCount: 0,
+            });
+            const r = h3U.toH3FieldsPrompt(text, { mode, durationSec, styleEn: ctx.styleEn, pictureCount: refCount });
+            return { ok: true, mode: r.mode, promptText: r.prompt, warnings: r.warnings };
+          })();
+      return {
+        ok: out.ok !== false,
+        mode: out.mode,
+        prompt: out.promptText || out.prompt || '',
+        json: out.promptJson || '',
+        override: ctx.override,
+        refs: ctx.roles.map((role, i) => ({ role, name: ctx.names[i] || '' })),
+        model,
+        workflow: workflowName,
+        warnings: out.warnings || [],
+        error: out.ok === false ? out.error : undefined,
+      };
+    }
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+
+  // 没找到工作流：按 Ref2VA 预览（默认 H3 参考节点）
+  const out = h3U.toH3PromptJson(text, {
+    refCount,
+    refRoles: ctx.roles,
+    refNames: ctx.names,
+    styleEn: ctx.styleEn,
+    durationSec,
+  });
+  return {
+    ok: out.ok !== false,
+    mode: out.mode,
+    prompt: out.promptText || '',
+    json: out.promptJson || '',
+    override: ctx.override,
+    refs: ctx.roles.map((role, i) => ({ role, name: ctx.names[i] || '' })),
+    model,
+    workflow: '',
+    warnings: out.warnings || [],
+    error: out.ok === false ? out.error : undefined,
+  };
 }
 
 async function callComfyUIVideoApi(db, config, log, opts) {
@@ -4325,6 +4466,9 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     };
   }
 
+  // 参考图角色/角色名/英文风格/手工覆盖的 H3 提示词
+  const h3Ctx = resolveH3RefContext(db, opts.storyboard_id, refNames.length);
+
   const { width, height } = computeComfyVideoSize(aspect_ratio, resolution, settings);
 
   // 全能文案引用图与所选参考图数量不一致 → 直接报错，不提交生成
@@ -4356,7 +4500,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     for (let i = 0; i < Math.min(refNames.length, slots); i += 1) {
       targets.push({ node: pickId, input: `ref_image_${i}` });
     }
-    const roles = refNames.map((_, i) => (i === 0 ? 'environment' : 'character'));
+    const roles = h3Ctx.roles;
     // 全能片段文案（@图片N / 分镜N：T秒：… / 台词：…）→ 翻译成 H3 语法
     const h3U = require('./h3UniversalPrompt');
     const promptStr = String(prompt || '');
@@ -4364,14 +4508,26 @@ async function callComfyUIVideoApi(db, config, log, opts) {
       /@\s*图\s*片\s*\d/.test(promptStr) ||
       /(?:^|\n)\s*(?:分镜|镜头|镜号)\s*[0-9零一二三四五六七八九十]/.test(promptStr) ||
       /[\u3010\[]Shot\s*\d/i.test(promptStr);
-    if (looksUniversal) {
-      const converted = h3U.toH3PromptJson(prompt, { refCount: refNames.length, refRoles: roles });
+    if (h3Ctx.override) {
+      positivePrompt = h3Ctx.override;
+      log.info('[ComfyUI视频] 使用手工覆盖的 H3 提示词', { video_gen_id, len: h3Ctx.override.length });
+    } else {
+      const converted = h3U.toH3PromptJson(prompt, {
+        refCount: refNames.length,
+        refRoles: roles,
+        refNames: h3Ctx.names,
+        styleEn: h3Ctx.styleEn,
+        durationSec: secondsParam,
+      });
       if (converted.ok) {
         positivePrompt = converted.promptJson;
         log.info('[ComfyUI视频] 全能文案已转换为 H3 语法', {
           video_gen_id,
+          universal_text: looksUniversal,
+          mode: converted.mode,
           shots: converted.shots,
           pictures: refNames.length,
+          roles: roles.join(','),
           summary: String(converted.summary || '').slice(0, 80),
           warnings: converted.warnings.length ? converted.warnings.slice(0, 3) : undefined,
         });
@@ -4379,8 +4535,6 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         log.warn('[ComfyUI视频] 全能文案解析失败', { video_gen_id, error: converted.error });
         return { error: converted.error || '全能文案解析失败' };
       }
-    } else {
-      positivePrompt = buildH3ReferencePrompt(prompt, roles);
     }
     aspectParam = h3AspectRatioLabel(aspect_ratio);
     const bindings = { ...(parsed.bindings || {}) };
@@ -4404,6 +4558,25 @@ async function callComfyUIVideoApi(db, config, log, opts) {
       seconds: secondsParam,
       aspect_ratio: aspectParam,
     });
+
+  } else {
+    // 非 Ref2VA 工作流（T2VA / I2VA / FL2VA / L2VA）：官方三字段 + 关键帧对齐说明
+    const h3U = require('./h3UniversalPrompt');
+    if (h3Ctx.override) {
+      positivePrompt = h3Ctx.override;
+      log.info('[ComfyUI视频] 使用手工覆盖的 H3 提示词', { video_gen_id, mode: 'base' });
+    } else {
+      const picCount = (firstFrame ? 1 : 0) + (lastFrame ? 1 : 0);
+      const mode = h3U.h3ModeFor({ hasFirstFrame: !!firstFrame, hasLastFrame: !!lastFrame, refCount: 0 });
+      const converted = h3U.toH3FieldsPrompt(prompt, {
+        mode,
+        durationSec: secondsParam,
+        styleEn: h3Ctx.styleEn,
+        pictureCount: picCount,
+      });
+      positivePrompt = converted.prompt;
+      log.info('[ComfyUI视频] base 模式提示词已生成', { video_gen_id, mode, shots: converted.shots, pictures: picCount });
+    }
   }
 
   const built = workflowStore.buildPrompt(effectiveParsed, {
@@ -5437,9 +5610,9 @@ module.exports = {
   getDefaultVideoConfig,
   callVideoApi,
   callComfyUIVideoApi,
+  buildH3PromptPreview,
   pollComfyUIVideoTask,
   computeComfyVideoSize,
-  buildH3ReferencePrompt,
   h3AspectRatioLabel,
   h3MegapixelsForResolution,
   pollVideoTask,

@@ -115,6 +115,10 @@ export const storyboardsAPI = {
       onDelta
     )
   },
+  /** 预览最终提交给 ComfyUI 的 H3 提示词（不提交生成），可带 model / duration / universal_segment_text */
+  h3Preview(id, body = {}) {
+    return request.post(`/storyboards/${id}/h3-preview`, body)
+  },
   insertBefore(id) {
     return request.post(`/storyboards/${id}/insert-before`, {})
   },

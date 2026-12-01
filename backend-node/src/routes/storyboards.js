@@ -571,6 +571,24 @@ function routes(db, log) {
       }
     },
 
+    /** 预览「最终提交给 ComfyUI 的 H3 提示词」（不提交任务）；配合手工覆盖 */
+    h3Preview: (req, res) => {
+      try {
+        const videoClient = require('../services/videoClient');
+        const out = videoClient.buildH3PromptPreview(db, {
+          storyboard_id: Number(req.params.id),
+          model: req.body?.model,
+          duration: req.body?.duration,
+          universal_segment_text: req.body?.universal_segment_text,
+        });
+        if (!out.ok) return response.badRequest(res, out.error || '生成 H3 提示词失败');
+        response.success(res, out);
+      } catch (err) {
+        log.error('storyboards h3Preview', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
+
     /** 全能模式：根据分镜字段 AI 生成 universal_segment_text（含运镜/机位等专业描述） */
     generateUniversalSegmentPrompt: async (req, res) => {
       try {

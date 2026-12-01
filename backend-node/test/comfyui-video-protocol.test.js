@@ -126,7 +126,11 @@ describe('videoClient ComfyUI 协议', () => {
 
       const promptCall = fetchImpl.calls.find((c) => c.method === 'POST' && c.url.endsWith('/prompt'));
       const submitted = JSON.parse(promptCall.body).prompt;
-      assert.equal(submitted['42'].inputs.text, 'the woman turns her head');
+      // 关键帧模式（首帧已上传）→ 官方三字段：对齐说明 + integrated_multimodal_description
+      // 首帧 + 尾帧都上传 → FL2VA 对齐说明
+      assert.match(submitted['42'].inputs.text, /^How the reference pictures align with the target video/);
+      assert.match(submitted['42'].inputs.text, /integrated_multimodal_description: .*the woman turns her head/);
+      assert.match(submitted['42'].inputs.text, /non_diegetic_music: N\/A/);
       assert.equal(submitted['45'].inputs.image, 'uploaded.png');
       assert.equal(submitted['47'].inputs.image, 'uploaded.png');
       assert.equal(submitted['60'].inputs.width, 480);
@@ -192,12 +196,16 @@ describe('videoClient ComfyUI 协议', () => {
   });
 
   it('H3 参考节点：结构化提示词与画幅映射', () => {
-    const json = videoClient.buildH3ReferencePrompt('a woman draws by the window', ['environment', 'character']);
-    const parsed = JSON.parse(json);
-    assert.equal(parsed.summary, 'a woman draws by the window');
-    assert.equal(parsed.subject_definitions.length, 2);
-    assert.match(parsed.subject_definitions[0], /environment/);
-    assert.match(parsed.subject_definitions[1], /face, hairstyle/);
+    const h3 = require('../src/services/h3UniversalPrompt');
+    const out = h3.toH3PromptJson('a woman draws by the window', {
+      refCount: 2,
+      refRoles: ['environment', 'character'],
+      durationSec: 5,
+    });
+    const parsed = JSON.parse(out.promptJson);
+    assert.match(parsed.subject_definitions, /<Subject 1> is the environment/);
+    assert.match(parsed.subject_definitions, /<Subject 2> is the person/);
+    assert.match(parsed.summary, /^\[reference generation\]/);
     assert.equal(parsed.non_diegetic_music, 'N/A');
 
     assert.equal(videoClient.h3AspectRatioLabel('9:16'), '9:16 (Portrait Widescreen)');

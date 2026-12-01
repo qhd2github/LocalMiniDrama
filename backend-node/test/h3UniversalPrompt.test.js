@@ -25,8 +25,8 @@ test('无对白时：必须补上「不要人声」的音频约束', () => {
   const out = h3.toH3PromptJson(UNIVERSAL_NO_DIALOGUE, { refCount: 2 });
   const json = JSON.parse(out.promptJson);
   assert.ok(json.overall_soundscape, 'overall_soundscape 不应为空');
-  assert.match(json.overall_soundscape, /不要人声/);
-  assert.match(json.overall_soundscape, /不要念/);
+  // 官方规范：无对白空镜在 overall_soundscape 里写 No voices
+  assert.match(json.overall_soundscape, /No voices/);
 });
 
 test('真台词：引号保留，音频约束改成「只保留台词」', () => {
@@ -37,7 +37,7 @@ test('真台词：引号保留，音频约束改成「只保留台词」', () =>
   const out = h3.toH3PromptJson(text, { refCount: 2 });
   const json = JSON.parse(out.promptJson);
   assert.match(json.detailed_description, /<d>\[Chinese\] 这结构……天才！<\/d>/);
-  assert.match(json.overall_soundscape, /仅保留台词人声/);
+  assert.match(json.overall_soundscape, /Only the listed dialogue is voiced/);
 });
 
 test('stripDecorativeQuotes：短引号去掉，说话人引号保留', () => {

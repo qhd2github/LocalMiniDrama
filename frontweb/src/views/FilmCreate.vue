@@ -1387,6 +1387,15 @@
                       </el-dropdown-menu>
                     </template>
                   </el-dropdown>
+                  <el-button
+                    size="small"
+                    text
+                    class="sb-h3-detail-btn"
+                    title="查看/编辑最终提交给 ComfyUI 的 H3 提示词"
+                    @click="openH3PromptDialog(sb)"
+                  >
+                    <el-icon><Document /></el-icon>
+                  </el-button>
                 </div>
                 <UniversalSegmentOmniAtEditor
                   v-if="!generatingUniversalSegmentIds.has(sb.id)"
@@ -2819,6 +2828,55 @@
     </el-dialog>
 
     <!-- AI 配置弹窗（不跳转，避免本页内容丢失） -->
+    <!-- 最终提交给 ComfyUI 的 H3 提示词（结构化的，可直接改） -->
+    <el-dialog
+      v-model="showH3PromptDialog"
+      title="H3 提示词（最终提交内容）"
+      width="820px"
+      destroy-on-close
+    >
+      <div v-if="h3PreviewLoading" style="padding: 24px; text-align: center">
+        <el-icon class="is-loading"><Loading /></el-icon>
+        正在生成提示词…
+      </div>
+      <template v-else>
+        <div class="h3-preview-meta">
+          <el-tag size="small" type="success">{{ h3Preview.mode || '—' }}</el-tag>
+          <span v-if="h3Preview.workflow" class="h3-preview-workflow">{{ h3Preview.workflow }}</span>
+          <el-tag
+            v-for="(r, i) in h3Preview.refs || []"
+            :key="i"
+            size="small"
+            :type="r.role === 'environment' ? 'info' : r.role === 'prop' ? 'warning' : 'primary'"
+          >
+            @图片{{ i + 1 }} {{ r.role === 'environment' ? '场景' : r.role === 'prop' ? '道具' : '角色' }}{{ r.name ? '：' + r.name : '' }}
+          </el-tag>
+          <el-tag v-if="h3Preview.override" size="small" type="danger">已手工覆盖</el-tag>
+        </div>
+        <el-alert
+          type="info"
+          :closable="false"
+          style="margin-bottom: 8px"
+          title="这是真正发给 ComfyUI 的内容（Ref2VA 六段式 / 关键帧三字段）。改完点「保存为覆盖」，该镜以后直接用这段；点「恢复自动」则回到由全能文案自动转换。"
+        />
+        <el-input
+          v-model="h3PreviewText"
+          type="textarea"
+          :rows="20"
+          class="h3-preview-textarea"
+          spellcheck="false"
+        />
+        <p v-if="h3Preview.error" class="h3-preview-error">转换提示：{{ h3Preview.error }}</p>
+      </template>
+      <template #footer>
+        <el-button @click="showH3PromptDialog = false">关闭</el-button>
+        <el-button :loading="h3PreviewLoading" @click="reloadH3Preview">重新生成</el-button>
+        <el-button :disabled="!h3Preview.override" @click="clearH3Override">恢复自动</el-button>
+        <el-button type="primary" :loading="h3OverrideSaving" @click="saveH3Override">保存为覆盖</el-button>
+        <el-button @click="copyH3Prompt">复制</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="showAiConfigDialog" title="AI 配置" width="90%" destroy-on-close class="ai-config-dialog">
       <AIConfigContent v-if="showAiConfigDialog" />
     </el-dialog>
@@ -6404,6 +6462,92 @@ function onUniversalSegmentToGrokVideoTags(sb) {
   sbUniversalSegmentText.value = { ...sbUniversalSegmentText.value, [sb.id]: next }
   void onSaveUniversalSegmentField(sb)
   ElMessage.success('已改为 Grok 视频占位符格式（<IMAGE_N>）')
+}
+
+// ── H3 提示词详情（最终提交内容，可手工覆盖）──
+const showH3PromptDialog = ref(false)
+const h3PreviewLoading = ref(false)
+const h3OverrideSaving = ref(false)
+const h3PreviewText = ref('')
+const h3Preview = ref({})
+let h3PreviewSb = null
+
+async function openH3PromptDialog(sb) {
+  if (!sb?.id) return
+  h3PreviewSb = sb
+  showH3PromptDialog.value = true
+  await reloadH3Preview()
+}
+
+async function reloadH3Preview() {
+  if (!h3PreviewSb?.id) return
+  h3PreviewLoading.value = true
+  try {
+    const res = await storyboardsAPI.h3Preview(h3PreviewSb.id, {
+      model: resolveSelectedModel(storyboardVideoModel.value),
+      duration: universalSegmentDurationSecForSb(h3PreviewSb),
+      universal_segment_text: sbUniversalSegmentTrimmed(h3PreviewSb) || undefined,
+    })
+    const data = res?.data || res || {}
+    h3Preview.value = data
+    h3PreviewText.value = data.override || data.prompt || ''
+  } catch (e) {
+    h3Preview.value = { error: e?.message || '生成失败' }
+    h3PreviewText.value = ''
+  } finally {
+    h3PreviewLoading.value = false
+  }
+}
+
+async function saveH3Override() {
+  if (!h3PreviewSb?.id) return
+  const text = String(h3PreviewText.value || '').trim()
+  if (!text) {
+    ElMessage.warning('内容为空，若要回到自动转换请点「恢复自动」')
+    return
+  }
+  h3OverrideSaving.value = true
+  try {
+    await storyboardsAPI.update(h3PreviewSb.id, { h3_prompt_override: text })
+    h3Preview.value = { ...h3Preview.value, override: text }
+    const list = store.currentEpisode?.storyboards
+    if (Array.isArray(list)) {
+      const row = list.find((x) => Number(x.id) === Number(h3PreviewSb.id))
+      if (row) row.h3_prompt_override = text
+    }
+    ElMessage.success('已保存：这一镜的视频生成将直接使用这段 H3 提示词')
+  } catch (e) {
+    ElMessage.error(e?.message || '保存失败')
+  } finally {
+    h3OverrideSaving.value = false
+  }
+}
+
+async function clearH3Override() {
+  if (!h3PreviewSb?.id) return
+  try {
+    await storyboardsAPI.update(h3PreviewSb.id, { h3_prompt_override: null })
+    const list = store.currentEpisode?.storyboards
+    if (Array.isArray(list)) {
+      const row = list.find((x) => Number(x.id) === Number(h3PreviewSb.id))
+      if (row) row.h3_prompt_override = null
+    }
+    ElMessage.success('已恢复自动转换')
+    await reloadH3Preview()
+  } catch (e) {
+    ElMessage.error(e?.message || '操作失败')
+  }
+}
+
+async function copyH3Prompt() {
+  const text = String(h3PreviewText.value || '')
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('浏览器不允许写剪贴板，请手动全选复制')
+  }
 }
 
 function onUniversalSegmentPromptMenu(sb, cmd) {
@@ -11618,5 +11762,27 @@ html.light .frame-layout-anchor {
   color: #64748b;
   margin-top: 4px;
   line-height: 1.4;
+}
+
+.h3-preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.h3-preview-workflow {
+  font-size: 12px;
+  color: #909399;
+}
+.h3-preview-textarea :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.h3-preview-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #b88230;
 }
 </style>

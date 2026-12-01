@@ -301,6 +301,7 @@ function setupRouter(cfg, db, log) {
   r.post('/storyboards/:id/classic-video-prompt-polish-stream', storyboards.polishClassicVideoPromptStream);
   r.post('/storyboards/:id/universal-segment-prompt-stream', storyboards.generateUniversalSegmentStream);
   r.post('/storyboards/:id/universal-segment-prompt', storyboards.generateUniversalSegmentPrompt);
+  r.post('/storyboards/:id/h3-preview', storyboards.h3Preview);
   r.post('/storyboards/batch-infer-params', storyboards.batchInferParams);
   r.post('/storyboards/:id/upscale', storyboards.upscale);
   r.post('/storyboards/:id/regenerate-layout-description', storyboards.regenerateLayoutDescription);

@@ -4381,6 +4381,15 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
         : sb.video_prompt || sb.universal_segment_text || ''
   ).trim();
 
+  // 预览要与真实提交保持一致：settings.h3_english_prompt=false 时预览也不做英文化
+  if (opts.english !== false) {
+    try {
+      const cfg = getDefaultVideoConfig(db);
+      const st = cfg ? comfySettings(cfg) : {};
+      if (String(st.h3_english_prompt) === 'false') opts = { ...opts, english: false };
+    } catch (_) {}
+  }
+
   // 判定工作流是否为 H3 参考节点（Ref2VA）
   let model = String(opts.model || '').trim();
   let workflowName = '';
@@ -4471,6 +4480,15 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
  * @returns {Promise<{ok:boolean, prompt?:string, error?:string}>}
  */
 /** 有可用的 text 配置才做英文化（测试/未配置文本模型时直接跳过） */
+/** 读 comfyui 配置的 settings（对象） */
+function comfySettings(config) {
+  try {
+    return require('./comfyuiClient').parseSettings(config) || {};
+  } catch (_) {
+    return {};
+  }
+}
+
 function hasTextModel(db) {
   try {
     return !!db

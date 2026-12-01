@@ -32,6 +32,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
 
   let styleZh = '';
   let styleEn = '';
+  let allowMultiBeat = false;
   try {
     const loadConfig = require('../config').loadConfig;
     const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
@@ -39,6 +40,8 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     cfg = mergeCfgStyleWithDrama(cfg, dramaRow || {});
     styleEn = (cfg?.style?.default_style_en || cfg?.style?.default_style || '').trim();
     styleZh = (cfg?.style?.default_style_zh || '').trim();
+    // 默认一条分镜 = 一次生成的一整段 = 一个镜头（多子分镜会有跳切/人物突变风险）
+    allowMultiBeat = cfg?.universal_omni?.multi_beat === true;
   } catch (_) {}
 
   const chunk = (k, v) => {
@@ -442,7 +445,8 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     episodeScript = `${episodeScript.slice(0, SCRIPT_CAP)}\n...[EPISODE_SCRIPT_TRUNCATED]`;
   }
 
-  const mHeuristic = Math.min(8, Math.max(1, Math.round(durationSec / 5)));
+  const forcedM = allowMultiBeat ? null : 1;
+  const mHeuristic = forcedM || Math.min(8, Math.max(1, Math.round(durationSec / 5)));
   let shotPacingBlock = '';
   try {
     const all = db
@@ -460,22 +464,24 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     const segChange = ix > 0 && currSeg && prevSeg && currSeg !== prevSeg;
     shotPacingBlock = [
       'SHOT_PACING_AND_POSITION:',
-      `TOTAL_CLIP_SECONDS: ${durationLabel}（本条数据库分镜 = 一次成片 API 的整段时长；下文 M 个子分镜仅为同一时间轴内节拍拆分）`,
-      `M_HEURISTIC_ONLY: 约 ${mHeuristic}（不得照抄为最终 M；须结合剧本高潮/对白密度/转场/机位与 movement 等自决 1～8 的整数 M）`,
+      `TOTAL_CLIP_SECONDS: ${durationLabel}（本条数据库分镜 = 一次成片 API 的整段时长${forcedM ? '；单镜头，不再拆子分镜' : '；下文 M 个子分镜仅为同一时间轴内节拍拆分'}）`,
+      forcedM
+        ? 'M: 固定为 1（单镜头。本镜=一次生成的一整段，不允许再拆子分镜；要多个镜头请在分镜表里拆成多条）'
+        : `M_HEURISTIC_ONLY: 约 ${mHeuristic}（不得照抄为最终 M；须结合剧本高潮/对白密度/转场/机位与 movement 等自决 1～8 的整数 M）`,
       `SHOT_ORDER: ${ix >= 0 ? ix + 1 : '?'} / ${totalShots}`,
       `SHOT_POSITION_TAG: ${posTag}`,
       chunk('SEGMENT_TITLE_PREV', prevSeg || null),
       chunk('SEGMENT_TITLE_CURRENT', currSeg || null),
       chunk('SEGMENT_TITLE_NEXT', nextSeg || null),
       segChange
-        ? 'BOUNDARY_HINT: 段落标题相对上一镜已变化 → 转场/新叙事块概率高 → 可提高 M 或前几秒侧重空间/情绪铺垫再入冲突。'
-        : 'BOUNDARY_HINT: 同段落延续 → M 可保守；若 ACTION 内对白长、机位少，也可 M=1 但在单行内写满时间流动。',
+        ? 'BOUNDARY_HINT: 段落标题相对上一镜已变化 → 前几秒侧重空间/情绪铺垫再入冲突（仍在同一镜头内完成）。'
+        : 'BOUNDARY_HINT: 同段落延续 → 保持单镜头，靠运镜与动作推进，不要靠跳切换镜。',
     ].join('\n');
   } catch (_) {
     shotPacingBlock = [
       'SHOT_PACING_AND_POSITION:',
       `TOTAL_CLIP_SECONDS: ${durationLabel}`,
-      `M_HEURISTIC_ONLY: 约 ${mHeuristic}`,
+      forcedM ? 'M: 固定为 1' : `M_HEURISTIC_ONLY: 约 ${mHeuristic}`,
     ].join('\n');
   }
 
@@ -512,17 +518,28 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     neighborDetailBlock = [fmtN(prevFull, 'NEIGHBOR_PREV_DETAIL'), '', fmtN(nextFull, 'NEIGHBOR_NEXT_DETAIL')].join('\n');
   } catch (_) {}
 
-  const multiBeatContract = [
-    'MULTI_BEAT_OUTPUT（一条成片 API 内的多节拍文案）:',
-    '- 总行数 = 3 + M。M 为你选择的子分镜条数（时间轴节拍），整数 1～8。',
-    '- 第1行：「画面风格和类型:」…',
-    `- 第2行：必须为「生成一个由以下M个分镜组成的视频。」（将 M 替换为你的整数；与下文实际「分镜1…分镜M」条数一致）。`,
-    '- 第3行：必须逐字等于 LINE3_REQUIRED（见下）。',
-    '- 第4行到第(3+M)行：依次为「分镜1： T1秒:」「分镜2： T2秒:」…「分镜M： TM秒:」；每行冒号后先写秒数再写该子时段内的动态影像与运镜描写。',
-    `- 约束：T1+T2+…+TM 必须严格等于 TOTAL_CLIP_SECONDS（数值与 ${durationLabel} 一致）；每个 Tk>0；子分镜序号连续无跳号。`,
-    '- 若 M=1：即仅一行「分镜1： TOTAL秒:」写满整段；若 M>1：每行只覆盖本子时段，前后行衔接成连续时间线，避免剧情跳跃或重复前一行已完成的动作。',
-    '- 禁止额外说明行、markdown、英文小标题；禁止把「子分镜」写成多次独立成片 API。',
-  ].join('\n');
+  const multiBeatContract = forcedM
+    ? [
+        'SINGLE_SHOT_OUTPUT（本镜固定单镜头，不拆子分镜）:',
+        '- 总行数 = 4。',
+        '- 第1行：「画面风格和类型:」…',
+        '- 第2行：必须为「生成一个由以下1个分镜组成的视频。」',
+        '- 第3行：必须逐字等于 LINE3_REQUIRED（见下）。',
+        `- 第4行：以「分镜1： ${durationLabel}秒:」开头，一行写满整段 ${durationLabel} 秒：用运镜、人物动作与光影变化把时间线写完。`,
+        '- 禁止出现「分镜2」及以后的镜头；禁止跳切、切镜、一段内换空间或换机位；需要多镜头请在分镜表里另立一行。',
+        '- 禁止额外说明行、markdown、英文小标题。',
+      ].join('\n')
+    : [
+        'MULTI_BEAT_OUTPUT（一条成片 API 内的多节拍文案）:',
+        '- 总行数 = 3 + M。M 为你选择的子分镜条数（时间轴节拍），整数 1～8。',
+        '- 第1行：「画面风格和类型:」…',
+        `- 第2行：必须为「生成一个由以下M个分镜组成的视频。」（将 M 替换为你的整数；与下文实际「分镜1…分镜M」条数一致）。`,
+        '- 第3行：必须逐字等于 LINE3_REQUIRED（见下）。',
+        '- 第4行到第(3+M)行：依次为「分镜1： T1秒:」「分镜2： T2秒:」…「分镜M： TM秒:」；每行冒号后先写秒数再写该子时段内的动态影像与运镜描写。',
+        `- 约束：T1+T2+…+TM 必须严格等于 TOTAL_CLIP_SECONDS（数值与 ${durationLabel} 一致）；每个 Tk>0；子分镜序号连续无跳号。`,
+        '- 若 M=1：即仅一行「分镜1： TOTAL秒:」写满整段；若 M>1：每行只覆盖本子时段，前后行衔接成连续时间线，避免剧情跳跃或重复前一行已完成的动作。',
+        '- 禁止额外说明行、markdown、英文小标题；禁止把「子分镜」写成多次独立成片 API。',
+      ].join('\n');
 
   const userPrompt = [
     `TOTAL_CLIP_SECONDS: ${durationLabel}`,

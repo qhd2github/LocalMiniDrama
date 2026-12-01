@@ -1428,6 +1428,8 @@ ${specZh}
 
 This is **one** API clip whose wall-clock length is TOTAL_CLIP_SECONDS. Split into **M** internal beats (子分镜, M = 1–8 you choose). Each beat = one line「分镜k： Tk秒:」. Sum of all Tk = TOTAL_CLIP_SECONDS exactly.
 
+SINGLE-SHOT OVERRIDE (highest priority): if the USER message contains SINGLE_SHOT_OUTPUT (marker), ignore all M/split rules above — output exactly 4 lines: line1 style, line2「生成一个由以下1个分镜组成的视频。」, line3 LINE3_REQUIRED verbatim, line4「分镜1： <TOTAL_CLIP_SECONDS>秒: …」 covering the whole clip in ONE continuous shot. No second 分镜 line, no cuts, no scene/angle change inside the line; express time flow through camera movement, action and lighting.
+
 Output structure (no lines before or after this block):
 
 Line 1 — exactly:
@@ -1477,6 +1479,7 @@ ADDITIONAL_POLISH_MODE (short drama enhancement — still MUST obey MULTI_BEAT_O
 - **Short drama rhythm**: vertical-drama density — stakes, micro-expressions, blocking, camera motion; distribute across beats when M>1.
 - **Inner monologue & dialogue**: brief 心想 / 「」 only when supported by DIALOGUE / NARRATION / SCRIPT / draft. When DIALOGUE_VERBATIM is present, **every** listed line must remain verbatim in 「」 after polish; rephrase motion/camera text freely but **not** quoted dialogue.
 - **Neighbors**: align entry/exit with NEIGHBOR_* ; no redundant retelling of the previous shot.
+- **SINGLE_SHOT_OUTPUT**: when the USER message contains that marker, keep exactly one「分镜1： <TOTAL>秒:」line covering the whole clip (rewrite the draft into a single continuous shot; do not introduce 分镜2 or cuts).
 - **USER_POLISH_NOTE (highest priority within hard constraints)**: when present, every clause must be visibly implemented in the「分镜k」lines. A requested position/placement change MUST appear with explicit 左/右/前/后/距离 wording; never silently keep the draft's original wording for the aspect the user asked to change. A position change requested by the note **overrides** PREV_UNIVERSAL_SEGMENT / LAYOUT_CONTRACT for this shot (treat the note as the newest fact). If a clause conflicts with a hard constraint (台词原文、总时长、@图片N 绑定、剧本事实), keep the constraint and implement the rest — do not skip the whole note.
 - Language: Chinese for子分镜 prose; lines 1–3 format as in base prompt; M must match line 2 and match the count of「分镜k」lines.`;
 }

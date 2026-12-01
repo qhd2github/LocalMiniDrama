@@ -4313,9 +4313,16 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   const lastFrame = await uploadRef(last_frame_url, 'last');
   const maxRefs = Math.max(0, Math.min(9, Number(settings.max_reference_images ?? 4)));
   const refNames = [];
-  for (const ref of (Array.isArray(reference_urls) ? reference_urls : []).slice(0, maxRefs)) {
+  const requestedRefs = (Array.isArray(reference_urls) ? reference_urls : []).slice(0, maxRefs);
+  for (const ref of requestedRefs) {
     const name = await uploadRef(ref, `ref${refNames.length}`);
     if (name) refNames.push(name);
+  }
+  // 选了参考图但一张都没传上去：基本是 ComfyUI 实例不可达/地址失效，别报成「只选了 0 张」误导用户去改文案
+  if (requestedRefs.length > 0 && refNames.length === 0) {
+    return {
+      error: `参考图上传到 ComfyUI 失败：${requestedRefs.length} 张全部未成功。请检查实例地址是否可访问（${config.base_url}）。`,
+    };
   }
 
   const { width, height } = computeComfyVideoSize(aspect_ratio, resolution, settings);

@@ -10,6 +10,19 @@ const angleService = require('../services/angleService');
 const { buildUniversalSegmentUserPromptBundle } = require('../services/universalSegmentPromptBundle');
 const { normalizeUniversalSegmentShotDurations } = require('../services/universalSegmentDurationNormalize');
 
+/** 全能提示词变化后，后台异步生成对应的英文 H3 提示词并写缓存（不阻塞接口返回） */
+function scheduleH3EnglishRefresh(db, log, storyboardId, opts = {}) {
+  setImmediate(async () => {
+    try {
+      const videoClient = require('../services/videoClient');
+      const entry = await videoClient.refreshH3EnglishCache(db, log, storyboardId, opts);
+      log.info('[H3] 英文提示词缓存已刷新', { storyboard_id: storyboardId, ok: !!entry, mode: entry && entry.mode });
+    } catch (e) {
+      log.warn('[H3] 英文提示词缓存刷新失败', { storyboard_id: storyboardId, error: e.message });
+    }
+  });
+}
+
 /** 润色接口：邻镜结构化摘要（含全能片段与其它提示词字段） */
 function formatNeighborShotPolishContext(row) {
   if (!row) return '(none)';
@@ -639,6 +652,7 @@ function routes(db, log) {
           sbId
         );
         log.info('[分镜] generateUniversalSegmentPrompt 完成', { id: sbId, len: text.length, duration_sec: durationSec });
+        scheduleH3EnglishRefresh(db, log, sbId, { duration: durationSec });
         response.success(res, { universal_segment_text: text });
       } catch (err) {
         log.error('storyboards generateUniversalSegmentPrompt', { error: err.message });
@@ -702,6 +716,7 @@ function routes(db, log) {
         sbId
       );
       log.info('[分镜] generateUniversalSegmentStream 完成', { id: sbId, len: text.length, duration_sec: durationSec });
+      scheduleH3EnglishRefresh(db, log, sbId, { duration: durationSec });
       writeNd({ type: 'done', universal_segment_text: text });
       res.end();
     },
@@ -838,6 +853,7 @@ function routes(db, log) {
         sbId
       );
       log.info('[分镜] polishUniversalSegmentStream 完成', { id: sbId, len: text.length, duration_sec: durationSec });
+      scheduleH3EnglishRefresh(db, log, sbId, { duration: durationSec });
       writeNd({ type: 'done', universal_segment_text: text });
       res.end();
     },

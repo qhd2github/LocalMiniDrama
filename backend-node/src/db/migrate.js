@@ -174,6 +174,7 @@ function ensureAllColumns(database) {
     { name: 'creation_mode',     type: 'TEXT DEFAULT \'classic\'' }, // classic | universal
     { name: 'universal_segment_text', type: 'TEXT' },              // 全能模式片段描述（@ 引用等）
     { name: 'h3_prompt_override',   type: 'TEXT' },                // 手工覆盖的最终 H3 提示词（优先级高于自动转换）
+    { name: 'h3_prompt_cache',     type: 'TEXT' },                // JSON: 英文化后的最终 H3 提示词缓存 {hash, mode, submitted, ts}
     { name: 'first_frame_image_id', type: 'INTEGER' },
     { name: 'last_frame_image_id',  type: 'INTEGER' },
     { name: 'last_frame_image_url', type: 'TEXT' },

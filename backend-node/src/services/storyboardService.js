@@ -129,6 +129,23 @@ function updateStoryboard(db, log, id, req) {
     for (const pid of propIds) ins.run(Number(id), Number(pid));
   }
   log.info('Storyboard updated', { id });
+  // 全能文案 / H3 覆盖 / 时长变化 → 后台重算英文提示词缓存
+  const touchedH3 = ['universal_segment_text', 'h3_prompt_override', 'duration'].some((k) =>
+    Object.prototype.hasOwnProperty.call(req || {}, k)
+  );
+  if (touchedH3) {
+    setImmediate(async () => {
+      try {
+        const videoClient = require('./videoClient');
+        if (req && Object.prototype.hasOwnProperty.call(req, 'h3_prompt_override')) {
+          videoClient.clearH3PromptCache(db, id);
+        }
+        await videoClient.refreshH3EnglishCache(db, log, id, {});
+      } catch (e) {
+        if (log && log.warn) log.warn('[H3] 英文提示词缓存刷新失败', { storyboard_id: id, error: e.message });
+      }
+    });
+  }
   return getStoryboardById(db, id);
 }
 

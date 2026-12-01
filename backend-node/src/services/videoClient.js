@@ -4183,6 +4183,7 @@ function parseVideoShortSide(resolution) {
 function resolveH3RefContext(db, storyboardId, refCount) {
   let n = Math.max(0, Number(refCount) || 0);
   const out = {
+    storyboardId: Number(storyboardId) || null,
     roles: Array.from({ length: n }, (_, i) => (i === 0 ? 'environment' : 'character')),
     names: [],
     styleEn: '',
@@ -4197,6 +4198,7 @@ function resolveH3RefContext(db, storyboardId, refCount) {
   try {
     const sb = db.prepare('SELECT scene_id, characters, location, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
     if (!sb) return out;
+    out.storyboardId = sbId;
     out.override = String(sb.h3_prompt_override || '').trim();
     out.location = String(sb.location || '').trim();
     const roles = [];
@@ -4331,6 +4333,145 @@ function h3AspectRatioLabel(aspectRatio) {
  * 预览收尾：默认把正文换成英文版（与真实提交一致），并保留中文自动版备查。
  * opts.english === false 时不做英文化（手动按钮内部用）。
  */
+/**
+ * H3 英文提示词缓存：key = 模式 + 自动生成稿 + 时长 + 参考图角色/名称。
+ * 文案、参考图、时长任一变化都会换 key，自动失效。
+ */
+function h3PromptCacheKey({ mode, canonical, durationSec, roles, names }) {
+  const crypto = require('crypto');
+  const payload = [
+    String(mode || ''),
+    String(canonical || ''),
+    String(Number(durationSec) || 0),
+    (Array.isArray(roles) ? roles : []).join(','),
+    (Array.isArray(names) ? names : []).join('|'),
+  ].join('::');
+  return crypto.createHash('sha1').update(payload).digest('hex');
+}
+
+function readH3PromptCache(db, storyboardId) {
+  try {
+    const row = db.prepare('SELECT h3_prompt_cache FROM storyboards WHERE id = ?').get(Number(storyboardId));
+    if (!row || !row.h3_prompt_cache) return null;
+    const parsed = JSON.parse(row.h3_prompt_cache);
+    return parsed && parsed.hash && parsed.submitted ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeH3PromptCache(db, storyboardId, entry) {
+  try {
+    db.prepare('UPDATE storyboards SET h3_prompt_cache = ? WHERE id = ?').run(
+      JSON.stringify(entry),
+      Number(storyboardId)
+    );
+  } catch (_) {}
+}
+
+/** 清掉缓存（手工覆盖或需要强制重算时） */
+function clearH3PromptCache(db, storyboardId) {
+  try {
+    db.prepare('UPDATE storyboards SET h3_prompt_cache = NULL WHERE id = ?').run(Number(storyboardId));
+  } catch (_) {}
+}
+
+/**
+ * 生成（或复用）某分镜的英文 H3 提示词并写缓存。
+ * @returns {Promise<{hash:string, mode:string, submitted:string} | null>}
+ */
+async function refreshH3EnglishCache(db, log, storyboardId, opts = {}) {
+  const preview = await buildH3PromptPreview(db, {
+    storyboard_id: storyboardId,
+    model: opts.model,
+    duration: opts.duration,
+    universal_segment_text: opts.universal_segment_text,
+    english: false,
+  }, log);
+  if (!preview.ok) return null;
+  if (preview.override) {
+    clearH3PromptCache(db, storyboardId);
+    return null;
+  }
+  const canonical = preview.mode === 'Ref2VA' ? preview.json || preview.prompt : preview.prompt;
+  const hash = h3PromptCacheKey({
+    mode: preview.mode,
+    canonical,
+    durationSec: preview.duration_sec || opts.duration,
+    roles: (preview.refs || []).map((r) => r.role),
+    names: (preview.refs || []).map((r) => r.name),
+  });
+  const cached = readH3PromptCache(db, storyboardId);
+  if (cached && cached.hash === hash) return cached;
+  const rewritten = await rewriteH3BodyEnglish(db, log, {
+    draftBody: preview.body_auto,
+    draftSound: preview.sound_auto,
+    durationSec: preview.duration_sec || opts.duration,
+    emptyScene: preview.empty_scene,
+    outdoor: preview.outdoor,
+  });
+  if (!rewritten) return null;
+  const assembled = assembleH3Prompt(preview, rewritten);
+  const entry = {
+    hash,
+    mode: preview.mode,
+    submitted: assembled.json || assembled.prompt,
+    ts: new Date().toISOString(),
+  };
+  writeH3PromptCache(db, storyboardId, entry);
+  return entry;
+}
+
+/** 把缓存里的 submitted 转成可读文本（Ref2VA 是 JSON） */
+function h3SubmittedToReadable(entry) {
+  const h3U = require('./h3UniversalPrompt');
+  if (!entry) return { prompt: '', json: '' };
+  if (entry.mode === 'Ref2VA') {
+    try {
+      return { prompt: h3U.formatRef2vaText(JSON.parse(entry.submitted)), json: entry.submitted };
+    } catch (_) {
+      return { prompt: entry.submitted, json: entry.submitted };
+    }
+  }
+  return { prompt: entry.submitted, json: '' };
+}
+
+/**
+ * 生成视频时取「最终提交给 H3 的英文稿」：命中缓存直接复用，否则生成并写缓存。
+ * @returns {Promise<string|null>} Ref2VA 返回 JSON 字符串，base 模式返回三字段文本
+ */
+async function resolveH3EnglishSubmitted(db, log, opts = {}) {
+  const hash = h3PromptCacheKey({
+    mode: opts.mode,
+    canonical: opts.canonical,
+    durationSec: opts.durationSec,
+    roles: opts.roles,
+    names: opts.names,
+  });
+  const cached = readH3PromptCache(db, opts.storyboard_id);
+  if (cached && cached.hash === hash) return cached.submitted;
+  const rewritten = await rewriteH3BodyEnglish(db, log, {
+    draftBody: opts.draftBody,
+    draftSound: opts.draftSound,
+    durationSec: opts.durationSec,
+    emptyScene: opts.emptyScene,
+    outdoor: opts.outdoor,
+  });
+  if (!rewritten) return null;
+  const assembled = assembleH3Prompt(
+    opts.mode === 'Ref2VA' ? { mode: 'Ref2VA', json: opts.canonical, prompt: '' } : { mode: opts.mode, prompt: opts.canonical },
+    rewritten
+  );
+  const submitted = assembled.json || assembled.prompt;
+  writeH3PromptCache(db, opts.storyboard_id, {
+    hash,
+    mode: opts.mode,
+    submitted,
+    ts: new Date().toISOString(),
+  });
+  return submitted;
+}
+
 async function finalizeH3Preview(db, log, preview, opts = {}) {
   const out = { ...preview, body_auto: '', sound_auto: '' };
   if (!preview.ok) return out;
@@ -4349,16 +4490,23 @@ async function finalizeH3Preview(db, log, preview, opts = {}) {
   }
   if (preview.override) return out; // 手工覆盖优先，不烧 LLM
   if (opts.english === false) return out;
-  const rewritten = await rewriteH3BodyEnglish(db, log, {
-    draftBody: out.body_auto,
-    draftSound: out.sound_auto,
-    durationSec: 0,
-    emptyScene: preview.empty_scene,
-    outdoor: preview.outdoor,
+  const canonical = preview.mode === 'Ref2VA' ? preview.json || preview.prompt : preview.prompt;
+  const hash = h3PromptCacheKey({
+    mode: preview.mode,
+    canonical,
+    durationSec: preview.duration_sec || opts.duration,
+    roles: (preview.refs || []).map((r) => r.role),
+    names: (preview.refs || []).map((r) => r.name),
   });
-  if (!rewritten) return out;
-  const assembled = assembleH3Prompt(preview, rewritten);
-  return { ...out, prompt: assembled.prompt, json: assembled.json || preview.json, english: true };
+  const cached = readH3PromptCache(db, preview.storyboard_id || opts.storyboard_id);
+  if (cached && cached.hash === hash) {
+    const readable = h3SubmittedToReadable(cached);
+    return { ...out, prompt: readable.prompt, json: readable.json || preview.json, english: true, cached: true };
+  }
+  const entry = await refreshH3EnglishCache(db, log, preview.storyboard_id || opts.storyboard_id, opts);
+  if (!entry) return out;
+  const readable = h3SubmittedToReadable(entry);
+  return { ...out, prompt: readable.prompt, json: readable.json || preview.json, english: true };
 }
 
 async function buildH3PromptPreview(db, opts = {}, log = null) {
@@ -4431,6 +4579,8 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
           })();
       return finalizeH3Preview(db, lg, {
         ok: out.ok !== false,
+        storyboard_id: storyboardId,
+        duration_sec: durationSec,
         mode: out.mode,
         prompt: out.promptText || out.prompt || '',
         json: out.promptJson || '',
@@ -4460,6 +4610,8 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
   });
   return finalizeH3Preview(db, lg, {
     ok: out.ok !== false,
+    storyboard_id: storyboardId,
+    duration_sec: durationSec,
     mode: out.mode,
     prompt: out.promptText || '',
     json: out.promptJson || '',
@@ -4741,16 +4893,25 @@ async function callComfyUIVideoApi(db, config, log, opts) {
       if (converted.ok) {
         positivePrompt = converted.promptJson;
         if (englishOn) {
-          const rewritten = await rewriteH3BodyEnglish(db, log, {
-            draftBody: JSON.parse(converted.promptJson).detailed_description || '',
-            draftSound: JSON.parse(converted.promptJson).overall_soundscape || '',
+          let autoJson = {};
+          try {
+            autoJson = JSON.parse(converted.promptJson);
+          } catch (_) {}
+          const submitted = await resolveH3EnglishSubmitted(db, log, {
+            storyboard_id: h3Ctx.storyboardId,
+            mode: 'Ref2VA',
+            canonical: converted.promptJson,
             durationSec: secondsParam,
+            roles,
+            names: h3Ctx.names,
+            draftBody: autoJson.detailed_description || '',
+            draftSound: autoJson.overall_soundscape || '',
             emptyScene: h3Ctx.emptyScene,
             outdoor: h3U.looksOutdoor(h3Ctx.location),
           });
-          if (rewritten) {
-            positivePrompt = assembleH3Prompt({ mode: 'Ref2VA', json: converted.promptJson }, rewritten).json;
-            log.info('[ComfyUI视频] H3 提示词已自动英文化', { video_gen_id });
+          if (submitted) {
+            positivePrompt = submitted;
+            log.info('[ComfyUI视频] H3 提示词使用英文版', { video_gen_id });
           }
         }
         log.info('[ComfyUI视频] 全能文案已转换为 H3 语法', {
@@ -4812,16 +4973,21 @@ async function callComfyUIVideoApi(db, config, log, opts) {
       if (englishOn) {
         const bodyAuto = String(converted.prompt).match(/integrated_multimodal_description: (([^]*?))\n\noverall_soundscape:/);
         const soundAuto = String(converted.prompt).match(/overall_soundscape: (([^]*?))\n\nnon_diegetic_music:/);
-        const rewritten = await rewriteH3BodyEnglish(db, log, {
+        const submitted = await resolveH3EnglishSubmitted(db, log, {
+          storyboard_id: h3Ctx.storyboardId,
+          mode,
+          canonical: converted.prompt,
+          durationSec: secondsParam,
+          roles: h3Ctx.roles,
+          names: h3Ctx.names,
           draftBody: bodyAuto ? bodyAuto[1] : converted.prompt,
           draftSound: soundAuto ? soundAuto[1] : '',
-          durationSec: secondsParam,
           emptyScene: h3Ctx.emptyScene,
           outdoor: h3U.looksOutdoor(h3Ctx.location),
         });
-        if (rewritten) {
-          positivePrompt = assembleH3Prompt({ mode, prompt: converted.prompt }, rewritten).prompt;
-          log.info('[ComfyUI视频] base 模式提示词已自动英文化', { video_gen_id, mode });
+        if (submitted) {
+          positivePrompt = submitted;
+          log.info('[ComfyUI视频] base 模式提示词使用英文版', { video_gen_id, mode });
         }
       }
       log.info('[ComfyUI视频] base 模式提示词已生成', { video_gen_id, mode, shots: converted.shots, pictures: picCount });
@@ -5861,6 +6027,9 @@ module.exports = {
   callComfyUIVideoApi,
   buildH3PromptPreview,
   rewriteH3PromptEnglish,
+  refreshH3EnglishCache,
+  clearH3PromptCache,
+  readH3PromptCache,
   pollComfyUIVideoTask,
   computeComfyVideoSize,
   h3AspectRatioLabel,

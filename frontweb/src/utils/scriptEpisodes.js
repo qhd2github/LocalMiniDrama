@@ -11,11 +11,11 @@ export function parseScriptIntoEpisodes(text) {
   }
 
   const markerRe =
-    /^(第\s*(?:[零一二三四五六七八九十百千]|\d|[\uFF10-\uFF19])+\s*(?:集|章|节))\s*(.*)$/
+    /^(第\s*(?:[零一二三四五六七八九十百千]|\d|[\uFF10-\uFF19])+\s*集)\s*(.*)$/
 
   /** 行首各类括号包住「第…集/章/节」时，先展平成「第一集 …」再匹配 markerRe */
   const TITLE_IN_EP =
-    '第\\s*(?:[零一二三四五六七八九十百千]|\\d|[\\uFF10-\\uFF19])+\\s*(?:集|章|节)'
+    '第\\s*(?:[零一二三四五六七八九十百千]|\\d|[\\uFF10-\\uFF19])+\\s*集'
   const EP_LINE_UNWRAPPERS = [
     new RegExp(`^【\\s*(${TITLE_IN_EP})(?:\\s*】\\s*|\\s{1,})(.*)$`),
     new RegExp(`^《\\s*(${TITLE_IN_EP})(?:\\s*》\\s*|\\s{1,})(.*)$`),

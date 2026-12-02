@@ -5442,6 +5442,31 @@ async function saveScriptToBackend(content) {
   if (!trimmed) return
   const parsed = parseScriptIntoEpisodes(trimmed)
   const multiFromMarkers = parsed.split && parsed.episodes.length >= 2
+  // 按「第N集」拆分保存会覆盖整部剧的集结构，必须先让用户确认（并列出将生成哪些集）
+  if (multiFromMarkers) {
+    const existingCount = (store.drama?.episodes || []).length
+    const preview = parsed.episodes
+      .map((e, i) => `第${i + 1}集 ${String(e.title || '').trim() || '(无标题)'}（${String(e.script_content || e.body || '').length} 字）`)
+      .join('\n')
+    try {
+      await ElMessageBox.confirm(
+        `正文中检测到 ${parsed.episodes.length} 个「第N集」标记，将按标记保存为 ${parsed.episodes.length} 集：\n\n${preview}\n\n` +
+          (existingCount
+            ? `⚠️ 这会覆盖当前项目已有的 ${existingCount} 集，已有分镜/图片不会自动迁移。\n\n`
+            : '') +
+          '若只想把整段存成 1 集，请取消后删掉正文里的「第N集」标记。',
+        '确认按标记拆分保存',
+        {
+          confirmButtonText: `按 ${parsed.episodes.length} 集保存`,
+          cancelButtonText: '取消',
+          type: 'warning',
+          distinguishCancelAndClose: false,
+        }
+      )
+    } catch {
+      return
+    }
+  }
   const toPayload = (list) =>
     list.map((e, i) => ({
       episode_number: i + 1,

@@ -131,8 +131,27 @@ function assertAuthorized(out) {
   }
 }
 
+/**
+ * 把响应体压成可读的一行：反代/WAF 的 404 页面是整页 HTML，直接抛给用户只会看到一堆标签。
+ */
+function summarizeErrorBody(text, status) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  if (/^\s*<(!doctype|html|head|body)/i.test(raw) || /<title>[^<]*<\/title>/i.test(raw)) {
+    const title = (raw.match(/<title>([^<]*)<\/title>/i) || [])[1] || '';
+    const hint =
+      status === 404
+        ? '返回 404 页面：实例地址可能已失效或 ComfyUI 未启动（请到「AI 配置 → 一键接入 ComfyUI」核对地址）'
+        : status === 413
+          ? '前置代理拒绝了大文件（413），请放开上传体积限制'
+          : '返回的是 HTML 页面而不是 ComfyUI 接口响应';
+    return `[${title ? title.trim() + ' · ' : ''}${hint}]`;
+  }
+  return raw.slice(0, 300);
+}
+
 function httpError(out, label) {
-  const body = out.text ? out.text.slice(0, 300) : '';
+  const body = summarizeErrorBody(out.text, out.status);
   return new ComfyUIError(`${label}失败（HTTP ${out.status}）${body ? ' - ' + body : ''}`, 'http_error', {
     status: out.status,
     body,
@@ -226,7 +245,9 @@ function classifySubmitError(body, text) {
     (json && json.error && (json.error.message || json.error.type || json.error)) ||
     (json && (json.message || json.detail)) ||
     (text ? String(text).slice(0, 300) : '');
-  const message = messages.length > 0 ? messages.join('; ') : String(generic || '提交工作流失败');
+  // HTML（反代/WAF 页面）不直接展示
+  const genericSafe = text ? summarizeErrorBody(text) : '';
+  const message = messages.length > 0 ? messages.join('; ') : String(genericSafe || generic || '提交工作流失败');
   const kind = /not found|does not exist|missing|invalid class/i.test(message)
     ? 'missing_node'
     : /model|checkpoint|lora/i.test(message)

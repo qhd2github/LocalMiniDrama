@@ -4180,12 +4180,13 @@ function parseVideoShortSide(resolution) {
  * - styleEn：项目/剧集英文风格词（官方要求风格句在 [Shot 1] 之前）
  * - override：用户在「H3 提示词详情」里手工改过的最终提示词
  */
-function resolveH3RefContext(db, storyboardId, refCount) {
+function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
   let n = Math.max(0, Number(refCount) || 0);
   const out = {
     storyboardId: Number(storyboardId) || null,
     roles: Array.from({ length: n }, (_, i) => (i === 0 ? 'environment' : 'character')),
     names: [],
+    appearances: [],
     styleEn: '',
     override: '',
     emptyScene: false,
@@ -4193,6 +4194,15 @@ function resolveH3RefContext(db, storyboardId, refCount) {
   };
   if (!db || !storyboardId) return out;
   const hasImg = (r) => !!(r && (String(r.local_path || '').trim() || String(r.image_url || '').trim()));
+  // 外观锚点：参考图往往是全身三视图（脸只有几十像素），不写文字锚点模型就会按「古装剧年轻男主」先验重画。
+  // 只取前两句（年龄/发色/面型），后面的服装描述图里已有，避免提示词臃肿。
+  const anchor = (txt) => {
+    const s = String(txt || '').replace(/\s+/g, ' ').trim();
+    const parts = s.split('。').map((x) => x.trim()).filter(Boolean);
+    const head = parts.slice(0, 2).join('。');
+    const out = head ? head + '。' : s;
+    return out.slice(0, 120);
+  };
   let sbId = Number(storyboardId);
   if (!Number.isFinite(sbId)) return out;
   try {
@@ -4203,11 +4213,13 @@ function resolveH3RefContext(db, storyboardId, refCount) {
     out.location = String(sb.location || '').trim();
     const roles = [];
     const names = [];
+    const appearances = [];
     if (sb.scene_id) {
       const sc = db.prepare('SELECT location, local_path, image_url FROM scenes WHERE id = ?').get(sb.scene_id);
       if (hasImg(sc)) {
         roles.push('environment');
         names.push(String(sc.location || '').trim().slice(0, 16));
+        appearances.push('');
       }
     }
     let charIds = [];
@@ -4218,10 +4230,11 @@ function resolveH3RefContext(db, storyboardId, refCount) {
         .filter((x) => Number.isFinite(x));
     } catch (_) {}
     for (const cid of charIds) {
-      const c = db.prepare('SELECT name, local_path, image_url FROM characters WHERE id = ? AND deleted_at IS NULL').get(cid);
+      const c = db.prepare('SELECT name, appearance, local_path, image_url FROM characters WHERE id = ? AND deleted_at IS NULL').get(cid);
       if (hasImg(c)) {
         roles.push('character');
         names.push(String(c.name || '').trim());
+        appearances.push(anchor(c.appearance));
       }
     }
     try {
@@ -4236,13 +4249,38 @@ function resolveH3RefContext(db, storyboardId, refCount) {
         if (!hasImg(p)) continue;
         roles.push('prop');
         names.push(String(p.name || '').trim());
+        appearances.push('');
+      }
+    } catch (_) {}
+    // 角色额外参考图（定妆照/表情图）：追加在场景/角色/道具之后，不改变已有 @图片N 编号；
+    // 超过槽位时从尾部截断（下面的 slice），不会错位。
+    try {
+      for (const cid of charIds) {
+        const c = db.prepare('SELECT name, appearance, extra_images FROM characters WHERE id = ? AND deleted_at IS NULL').get(cid);
+        if (!c) continue;
+        let extras = [];
+        try { extras = JSON.parse(c.extra_images || '[]'); } catch (_) { extras = []; }
+        for (const _p of (Array.isArray(extras) ? extras : []).slice(0, 2)) {
+          roles.push('character');
+          names.push(String(c.name || '').trim());
+          appearances.push(anchor(c.appearance));
+        }
       }
     } catch (_) {}
     out.emptyScene = !roles.includes('character');
+    // 衔接首帧排在最前（与前端 getSbUniversalOmniRefSlots / IMAGE_SLOT_MAP 同序），否则角色会整体错一位：
+    // 末帧被当场景、场景被当人物、人物被当道具。
+    if (opts.bridgeFirst) {
+      roles.unshift('bridge');
+      names.unshift('');
+      appearances.unshift('');
+    }
+    out.appearances = appearances;
     if (roles.length) {
       if (n <= 0) n = roles.length;
       out.roles = roles.slice(0, n);
       out.names = names.slice(0, n);
+      out.appearances = appearances.slice(0, n);
       while (out.roles.length < n) out.roles.push(out.roles.length ? 'character' : 'environment');
     }
   } catch (_) {}
@@ -4321,6 +4359,44 @@ function h3AspectRatioLabel(aspectRatio) {
     '21:9': '21:9 (Ultrawide)',
   };
   return map[r] || '9:16 (Portrait Widescreen)';
+}
+
+/**
+ * H3 两族工作流语义不同：ref2va 的图全是「参考」，fl2va 的 ref_image_0/1 才是「首/尾帧」。
+ * 只能看接线判断：hybrid 模型的 unet 名同时含 fl2va 与 ref2va（如 minimax_h3_hybrid_fl2va_ref2va_b25-49），
+ * 按字符串猜会把 U22/U17/U25/U28/U32/U47 误判成 fl2va，参考图全被丢掉。
+ * 真正的首尾帧工作流（U02 系列）才把 first_frame/last_frame 接进 MiniMaxH3ImageToVideo。
+ */
+function h3FlavorOf(p) {
+  const nodes = Object.values((p && p.workflow) || {});
+  if (!nodes.some((n) => n && /^MiniMaxH3|^ZealmanH3/.test(String(n.class_type || '')))) return '';
+  const fl2va = nodes.some(
+    (n) => n && n.class_type === 'MiniMaxH3ImageToVideo'
+      && Object.keys(n.inputs || {}).some((k) => k === 'first_frame' || k === 'last_frame'),
+  );
+  return fl2va ? 'fl2va' : 'ref2va';
+}
+
+/**
+ * 清空参考节点上没被绑定的槽位：模板里残留的示例文件名会被 ComfyUI 当真参考图。
+ * @returns {string[]} 被清空的槽位名
+ */
+function clearStaleRefSlots(pickInputs, bound) {
+  const inputs = pickInputs || {};
+  const keepImages = Math.max(0, Number(bound && bound.images) || 0);
+  const keepVideos = Math.max(0, Number(bound && bound.videos) || 0);
+  const cleared = [];
+  for (const key of Object.keys(inputs)) {
+    const m = key.match(/^ref_(image|video)_(\d+)$/);
+    if (!m) continue;
+    const idx = Number(m[2]);
+    const keep = m[1] === 'image' ? keepImages : keepVideos;
+    if (idx < keep) continue;
+    if (!inputs[key]) continue;
+    inputs[key] = '';
+    cleared.push(key);
+  }
+  return cleared;
 }
 
 
@@ -4473,13 +4549,14 @@ async function resolveH3EnglishSubmitted(db, log, opts = {}) {
 }
 
 async function finalizeH3Preview(db, log, preview, opts = {}) {
-  const out = { ...preview, body_auto: '', sound_auto: '' };
+  const out = { ...preview, body_auto: '', sound_auto: '', music_auto: '' };
   if (!preview.ok) return out;
   if (preview.mode === 'Ref2VA' && preview.json) {
     try {
       const j = JSON.parse(preview.json);
       out.body_auto = j.detailed_description || '';
       out.sound_auto = j.overall_soundscape || '';
+      out.music_auto = j.non_diegetic_music === 'N/A' ? '' : j.non_diegetic_music || '';
     } catch (_) {}
   } else {
     const p = String(preview.prompt || '');
@@ -4487,6 +4564,8 @@ async function finalizeH3Preview(db, log, preview, opts = {}) {
     const sound = p.match(/overall_soundscape: ([^]*?)(?:\n\nnon_diegetic_music:|$)/);
     out.body_auto = body ? body[1].trim() : p;
     out.sound_auto = sound ? sound[1].trim() : '';
+    const music = p.match(/non_diegetic_music: ([^\n]*)/);
+    out.music_auto = music && !/^\s*N\/A\s*$/i.test(music[1]) ? music[1].trim() : '';
   }
   if (preview.override) return out; // 手工覆盖优先，不烧 LLM
   if (opts.english === false) return out;
@@ -4518,7 +4597,9 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
   const sb = db.prepare('SELECT * FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(storyboardId);
   if (!sb) return { ok: false, error: '分镜不存在' };
 
-  const ctx = resolveH3RefContext(db, storyboardId);
+  // 预览要和真实提交一致：有衔接首帧（上一镜末帧）时，它在参考图第 1 张，roles 首位是 bridge
+  const bridgeFirst = !!sb.first_frame_image_id;
+  const ctx = resolveH3RefContext(db, storyboardId, 0, { bridgeFirst });
   const refCount = ctx.roles.length;
   const durationSec = Number(opts.duration) > 0 ? Number(opts.duration) : Number(sb.duration) || 5;
   const text = String(
@@ -4556,6 +4637,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
             refCount,
             refRoles: ctx.roles,
             refNames: ctx.names,
+            refAppearance: ctx.appearances,
             styleEn: ctx.styleEn,
             durationSec,
             emptyScene: ctx.emptyScene,
@@ -4603,6 +4685,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
     refCount,
     refRoles: ctx.roles,
     refNames: ctx.names,
+    refAppearance: ctx.appearances,
     styleEn: ctx.styleEn,
     durationSec,
     emptyScene: ctx.emptyScene,
@@ -4682,13 +4765,16 @@ async function rewriteH3BodyEnglish(db, log, opts = {}) {
       ? '- This is an empty establishing shot: explicitly state that no people appear and no human figure enters the frame.'
       : null,
     '- overall_soundscape: 1-4 English sentences about ambience, physical action sounds and non-verbal human sounds. Never repeat dialogue. Write "No voices." when nobody speaks. Do not mention background music.',
-    'OUTPUT JSON SHAPE: {"body": "<English prose with the same [Shot N] markers, no section labels>", "soundscape": "<English sentences>"}',
+    '- non_diegetic_music: 1-3 English sentences about instrumentation, tempo and intensity (e.g. "Sparse low strings enter slowly, restrained."). Write N/A when the draft asks for no music (无配乐) or the clip needs none. Never put dialogue or ambience here.',
+    'OUTPUT JSON SHAPE: {"body": "<English prose with the same [Shot N] markers, no section labels>", "soundscape": "<English sentences>", "music": "<English sentences or N/A>"}',
     '',
     'CURRENT DRAFT (may contain Chinese; keep its facts):',
     // 去掉草稿里由代码追加的英文运镜句，避免重写后与模型自己的运镜重复/矛盾
     draftBody.replace(/The camera [^.]+\.[ ]*/g, '').slice(0, 8000),
     draftSound ? `CURRENT_SOUNDSCAPE:
 ${draftSound}` : null,
+    opts.draftMusic ? `CURRENT_MUSIC:
+${opts.draftMusic}` : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -4726,6 +4812,7 @@ ${draftSound}` : null,
   return {
     body: String(parsed.body).trim(),
     soundscape: String(parsed.soundscape || '').trim() || h3U.defaultSoundscape(false, { outdoor: opts.outdoor }),
+    music: String(parsed.music || '').trim(),
   };
 }
 
@@ -4746,6 +4833,7 @@ async function rewriteH3PromptEnglish(db, log, opts = {}) {
   const rewritten = await rewriteH3BodyEnglish(db, log, {
     draftBody: preview.body_auto || preview.prompt,
     draftSound: preview.sound_auto || '',
+    draftMusic: preview.music_auto || '',
     durationSec: Number(opts.duration) > 0 ? Number(opts.duration) : 5,
     emptyScene: preview.empty_scene,
     outdoor: preview.outdoor,
@@ -4766,7 +4854,8 @@ function assembleH3Prompt(preview, rewritten) {
       ...json,
       detailed_description: rewritten.body,
       overall_soundscape: rewritten.soundscape,
-      non_diegetic_music: json.non_diegetic_music || 'N/A',
+      // 配乐：英文化结果说了算；没给就用文案 `配乐：` 行解析出的值，最后才是 N/A
+      non_diegetic_music: rewritten.music || json.non_diegetic_music || 'N/A',
     };
     return { mode: 'Ref2VA', prompt: h3U.formatRef2vaText(out), json: JSON.stringify(out) };
   }
@@ -4774,8 +4863,50 @@ function assembleH3Prompt(preview, rewritten) {
   const head = /^(For the target video|How the reference pictures align)/.test(alignLine) ? `${alignLine}\n\n` : '';
   return {
     mode: preview.mode,
-    prompt: `${head}integrated_multimodal_description: ${rewritten.body}\n\noverall_soundscape: ${rewritten.soundscape}\n\nnon_diegetic_music: N/A`,
+    prompt: `${head}integrated_multimodal_description: ${rewritten.body}\n\noverall_soundscape: ${rewritten.soundscape}\n\nnon_diegetic_music: ${(rewritten.music && rewritten.music.trim()) || 'N/A'}`,
   };
+}
+
+/**
+ * H3 参考/首帧节点若 image_max_side 是 auto，ComfyUI 内部可能把参考图缩到更小尺寸，
+ * 再放大回成片尺寸 → 首帧比上一镜末帧略虚、略有变焦差，剪辑点上会闪。
+ * 这里按目标长边固定住（只改这一个输入，不动其他节点）。
+ * image_max_side 是枚举控件，随便写数字会被 ComfyUI 判「Value not in list」，
+ * 所以需要 allowedSides（/object_info 的枚举项）；拿不到枚举时宁可不改（auto 一定合法）。
+ * @param {string[]|null} allowedSides 允许值，如 ['auto','512','1024']
+ * @returns {number} 实际改动的节点数
+ */
+function pinH3ImageMaxSide(workflow, targetLongSide, allowedSides) {
+  const long = Math.round(Number(targetLongSide));
+  if (!Number.isFinite(long) || long <= 0) return 0;
+  const list = Array.isArray(allowedSides) ? allowedSides.map((v) => String(v)) : null;
+  if (!list || list.length === 0) return 0;
+  const nums = list.map(Number).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  const target = list.includes(String(long)) ? String(long) : String(nums.find((n) => n >= long) ?? nums[nums.length - 1] ?? '');
+  if (!target) return 0;
+  let changed = 0;
+  for (const node of Object.values(workflow || {})) {
+    if (!node || node.class_type !== 'ZealmanH3PickReferenceMedia') continue;
+    const inputs = node.inputs || {};
+    if (!('image_max_side' in inputs)) continue;
+    const cur = String(inputs.image_max_side ?? '').trim().toLowerCase();
+    if (cur && cur !== 'auto') continue;
+    inputs.image_max_side = target;
+    changed += 1;
+  }
+  return changed;
+}
+
+/** 取 /object_info 里某节点某输入的枚举项（不是枚举就返回 null） */
+async function comboOptions(comfy, config, classType, inputName) {
+  try {
+    const info = await comfy.objectInfo(config);
+    const node = info && info[classType];
+    const spec = (node && node.input && (node.input.required || {})[inputName]) || (node && node.input && (node.input.optional || {})[inputName]);
+    return Array.isArray(spec) && Array.isArray(spec[0]) ? spec[0] : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function callComfyUIVideoApi(db, config, log, opts) {
@@ -4783,17 +4914,36 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   const workflowStore = require('./comfyuiWorkflow');
   const {
     prompt, model, duration, aspect_ratio, resolution, seed,
-    image_url, first_frame_url, last_frame_url, reference_urls,
+    image_url, first_frame_url, last_frame_url, reference_urls, reference_video_urls,
     files_base_url, storage_local_path, video_gen_id,
   } = opts;
 
-  const row = workflowStore.findWorkflowByName(db, model, 'video') || workflowStore.findWorkflowByName(db, model);
+  let row = workflowStore.findWorkflowByName(db, model, 'video') || workflowStore.findWorkflowByName(db, model);
   if (!row) {
     return { error: `ComfyUI 视频工作流「${model}」未注册，请先在「AI 配置 → ComfyUI 工作流」中导入` };
   }
-  const parsed = workflowStore.parseRow(row);
+  let parsed = workflowStore.parseRow(row);
   if (!parsed) return { error: `ComfyUI 工作流「${model}」的 JSON 无法解析` };
   const settings = comfy.parseSettings(config);
+  // 实际使用的工作流名（可能因参考视频被切换），写回 video_generations.model 让用户看得见
+  let actualWorkflow = row.name;
+
+  // 衔接镜不再自动换工作流：统一走「多图参考（末帧当第 1 张图）」。
+  // 所选工作流没接 ref_video 时参考视频会在下面被忽略，不影响多图参考。
+  if (Array.isArray(opts.reference_video_urls) && opts.reference_video_urls.length > 0) {
+    try {
+      const wf = parsed.workflow || {};
+      const pick = Object.values(wf).find((n) => n && n.class_type === 'ZealmanH3PickReferenceMedia');
+      const wired = Object.values(wf).some((n) => n && n.class_type === 'MiniMaxH3ReferenceToVideo'
+        && /ref_videos\.ref_video_0/.test(JSON.stringify(n.inputs || {})));
+      const hasRefVideoInput = !!(pick && wired && Object.keys(pick.inputs || {}).some((k) => /^ref_video_\d+$/.test(k)));
+      if (!hasRefVideoInput) {
+        log.info('[ComfyUI视频] 衔接镜只用多图参考（末帧当第 1 张图），不传参考视频', { video_gen_id, workflow: row.name });
+      }
+    } catch (_) {}
+  }
+
+  let h3Flavor = h3FlavorOf(parsed);
   // H3 提示词默认走英文（官方规范）；显式设置 h3_english_prompt=false 可关闭
   const englishOn = String(settings.h3_english_prompt) !== 'false';
 
@@ -4818,16 +4968,66 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     }
   };
 
+  // 参考视频（上一镜整段）：H3 的 ref_video 口能继承布景/道具/光线/人物，比单张尾帧稳得多
+  const uploadRefVideo = async (ref, tag) => {
+    if (!ref) return null;
+    try {
+      const buffer = await workflowStore.readImageBuffer(ref, { storage_local_path, files_base_url });
+      if (!buffer || !buffer.length) {
+        log.warn('[ComfyUI视频] 参考视频无法读取，已跳过', { video_gen_id, tag, ref: String(ref).slice(0, 120) });
+        return null;
+      }
+      const ext = (String(ref).match(/\.(mp4|webm|mov|m4v)$/i) || ['.mp4'])[0].toLowerCase();
+      const uploaded = await comfy.uploadImage(config, {
+        buffer,
+        filename: `lmd_v${video_gen_id || 'x'}_${tag}${ext}`,
+        mimeType: workflowStore.guessMimeFromName(ext),
+      });
+      return uploaded.name;
+    } catch (e) {
+      log.warn('[ComfyUI视频] 参考视频上传失败，已跳过', { video_gen_id, tag, error: e.message, kind: e.kind });
+      return null;
+    }
+  };
+
   const firstRef = first_frame_url || image_url || null;
   const firstFrame = await uploadRef(firstRef, 'first');
   const lastFrame = await uploadRef(last_frame_url, 'last');
-  const maxRefs = Math.max(0, Math.min(9, Number(settings.max_reference_images ?? 4)));
+  // 参考图上限：默认按工作流真实的 ref_image_N 槽位数（H3 多图参考通常 9 个），
+  // 只有 AI 配置里显式写 max_reference_images 才覆盖——否则第 5 张（如「上一镜末帧」）会被静默截掉。
+  const workflowRefSlots = (() => {
+    const pick = Object.entries(parsed.workflow || {}).find(([, n]) => n && n.class_type === 'ZealmanH3PickReferenceMedia');
+    if (!pick) return 0;
+    return Object.keys(pick[1].inputs || {}).filter((k) => /^ref_image_\d+$/.test(k)).length;
+  })();
+  const configuredMaxRefs = Number(settings.max_reference_images);
+  const maxRefs = Number.isFinite(configuredMaxRefs) && configuredMaxRefs > 0
+    ? Math.max(0, Math.min(9, configuredMaxRefs))
+    : Math.max(1, Math.min(9, workflowRefSlots || 4));
   const refNames = [];
   const requestedRefs = (Array.isArray(reference_urls) ? reference_urls : []).slice(0, maxRefs);
   for (const ref of requestedRefs) {
-    const name = await uploadRef(ref, `ref${refNames.length}`);
+    // 衔接首帧本来就在 reference_urls 里：复用 first 的上传结果，不强一次
+    const name = firstFrame && ref === firstRef ? firstFrame : await uploadRef(ref, `ref${refNames.length}`);
     if (name) refNames.push(name);
   }
+  // 参考视频：只有工作流真的把 ref_video_N 接进了模型才上传（否则传了也不生效）
+  const requestedRefVideos = (Array.isArray(reference_video_urls) ? reference_video_urls : []).slice(0, 3);
+  const pickNodeForVideo = Object.entries(parsed.workflow || {}).find(
+    ([, n]) => n && n.class_type === 'ZealmanH3PickReferenceMedia'
+  );
+  const pickHasRefVideo = !!(pickNodeForVideo && Object.keys(pickNodeForVideo[1].inputs || {}).some((k) => /^ref_video_\d+$/.test(k)));
+  const refVideoNames = [];
+  if (requestedRefVideos.length > 0 && pickHasRefVideo) {
+    for (const v of requestedRefVideos) {
+      const name = await uploadRefVideo(v, `refv${refVideoNames.length}`);
+      if (name) refVideoNames.push(name);
+    }
+  }
+  if (requestedRefVideos.length > 0 && !pickHasRefVideo) {
+    log.warn('[ComfyUI视频] 当前工作流没有 ref_video 输入，参考视频已忽略', { video_gen_id, model });
+  }
+
   // 选了参考图但一张都没传上去：基本是 ComfyUI 实例不可达/地址失效，别报成「只选了 0 张」误导用户去改文案
   if (requestedRefs.length > 0 && refNames.length === 0) {
     return {
@@ -4836,7 +5036,9 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   }
 
   // 参考图角色/角色名/英文风格/手工覆盖的 H3 提示词
-  const h3Ctx = resolveH3RefContext(db, opts.storyboard_id, refNames.length);
+  // 末帧在 reference_urls[0] 时：roles 要在最前面补一个 bridge，否则场景/人物/道具全部错一位
+  const bridgeFirst = !!(opts.bridge_continuation && firstRef && refNames.length > 0 && requestedRefs[0] === firstRef);
+  const h3Ctx = resolveH3RefContext(db, opts.storyboard_id, refNames.length, { bridgeFirst });
 
   const { width, height } = computeComfyVideoSize(aspect_ratio, resolution, settings);
 
@@ -4847,7 +5049,12 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     const maxRef = referenced[referenced.length - 1];
     if (maxRef > refNames.length) {
       return {
-        error: `全能文案引用了 ${referenced.filter((n) => n > refNames.length).map((n) => '@图片' + n).join('、')}，但当前只选了 ${refNames.length} 张参考图（场景 ${refNames.length > 0 ? 1 : 0} + 角色/道具 ${Math.max(0, refNames.length - 1)}）。请补齐参考图或修改文案后再生成。`,
+        error: `全能文案引用了 ${referenced.filter((n) => n > refNames.length).map((n) => '@图片' + n).join('、')}，`
+          + `但本次只提交了 ${refNames.length} 张参考图：`
+          + (h3Ctx.names && h3Ctx.names.length
+            ? h3Ctx.names.slice(0, refNames.length).map((nm, i) => `@图片${i + 1}=${h3Ctx.roles[i] === 'environment' ? '场景' : h3Ctx.roles[i] === 'prop' ? '道具' : '角色'}「${nm || '?'}」`).join('、')
+            : '（无）')
+          + '。多出来的编号通常是：① 衔接首帧（上一镜末帧，需要在本镜打开「尾帧衔接」且上一镜已有视频）；② 某个角色/道具没关联或没上图；③ 参考图超过工作流槽位被截断。补齐图片或改掉文案里的 @图片N 后再生成。',
       };
     }
   }
@@ -4865,9 +5072,26 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     const pickId = pickEntry[0];
     const pickInputs = pickEntry[1].inputs || {};
     const slots = Object.keys(pickInputs).filter((k) => /^ref_image_\d+$/.test(k)).length;
+    // fl2va：ref_image_0 = 首帧、ref_image_1 = 尾帧（图里接的是 MiniMaxH3ImageToVideo.first_frame/last_frame）
+    // fl2va（首尾帧模型）只吃 ref_image_0/1；其余参考图在该工作流里没有连线，塞进去不会生效，
+    // 反而会让「场景图」被当成尾帧（画面全错）。所以这里只绑首/尾帧。
+    const pictureNames = h3Flavor === 'fl2va'
+      ? [firstFrame, lastFrame].filter(Boolean)
+      : refNames;
     const targets = [];
-    for (let i = 0; i < Math.min(refNames.length, slots); i += 1) {
+    for (let i = 0; i < Math.min(pictureNames.length, slots); i += 1) {
       targets.push({ node: pickId, input: `ref_image_${i}` });
+    }
+    // 参考视频槽位（U22 这类工作流接了 ref_videos）——独立绑定，不占用 reference_images 的位置
+    const videoSlots = Object.keys(pickInputs).filter((k) => /^ref_video_\d+$/.test(k)).length;
+    const videoTargets = [];
+    for (let i = 0; i < Math.min(refVideoNames.length, videoSlots); i += 1) {
+      videoTargets.push({ node: pickId, input: `ref_video_${i}` });
+    }
+    // 模板里没用到的 ref_image_N 残留着示例文件名，会被 ComfyUI 当成真参考图（人物/场景直接跑偏）
+    const stale = clearStaleRefSlots(pickInputs, { images: targets.length, videos: videoTargets.length });
+    if (stale.length) {
+      log.warn('[ComfyUI视频] 已清空模板残留的参考槽位', { video_gen_id, cleared: stale });
     }
     const roles = h3Ctx.roles;
     // 全能片段文案（@图片N / 分镜N：T秒：… / 台词：…）→ 翻译成 H3 语法
@@ -4880,11 +5104,50 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     if (h3Ctx.override) {
       positivePrompt = h3Ctx.override;
       log.info('[ComfyUI视频] 使用手工覆盖的 H3 提示词', { video_gen_id, len: h3Ctx.override.length });
+    } else if (h3Flavor === 'fl2va') {
+      // 首尾帧模型：Picture 1 = 衔接首帧，其余参考图顺延；提示词用 base 三字段格式
+      const bridgeOldIndex = opts.bridge_continuation && firstFrame ? refNames.length + 1 : 0;
+      const remapped = bridgeOldIndex > 1
+        ? require('./h3UniversalPrompt').remapPictureIndexes(prompt, (n) => (n === bridgeOldIndex ? 1 : n + 1))
+        : prompt;
+      const mode = pictureNames.length >= 2 && lastFrame ? 'FL2VA' : 'I2VA';
+      const converted = h3U.toH3FieldsPrompt(remapped, {
+        mode,
+        durationSec: secondsParam,
+        styleEn: h3Ctx.styleEn,
+        pictureCount: pictureNames.length,
+        emptyScene: h3Ctx.emptyScene,
+        outdoor: h3U.looksOutdoor(h3Ctx.location),
+      });
+      positivePrompt = converted.prompt;
+      if (englishOn) {
+        const plainPrompt = String(converted.prompt);
+        const bodyAuto = plainPrompt.match(/integrated_multimodal_description: ([\s\S]*?)\s+overall_soundscape:/);
+        const soundAuto = plainPrompt.match(/overall_soundscape: ([\s\S]*?)\s+non_diegetic_music:/);
+        const submitted = await resolveH3EnglishSubmitted(db, log, {
+          storyboard_id: h3Ctx.storyboardId,
+          mode,
+          canonical: converted.prompt,
+          durationSec: secondsParam,
+          roles,
+          names: h3Ctx.names,
+          draftBody: bodyAuto ? bodyAuto[1] : converted.prompt,
+          draftSound: soundAuto ? soundAuto[1] : '',
+          emptyScene: h3Ctx.emptyScene,
+          outdoor: h3U.looksOutdoor(h3Ctx.location),
+        });
+        if (submitted) positivePrompt = submitted;
+      }
+      log.info('[ComfyUI视频] 首尾帧模式（衔接镜）提示词已生成', {
+        video_gen_id, mode, pictures: pictureNames.length, bridge_old_picture: bridgeOldIndex || null,
+      });
     } else {
       const converted = h3U.toH3PromptJson(prompt, {
+        hasRefVideo: refVideoNames.length > 0,
         refCount: refNames.length,
         refRoles: roles,
         refNames: h3Ctx.names,
+        refAppearance: h3Ctx.appearances,
         styleEn: h3Ctx.styleEn,
         durationSec: secondsParam,
         emptyScene: h3Ctx.emptyScene,
@@ -4932,6 +5195,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     aspectParam = h3AspectRatioLabel(aspect_ratio);
     const bindings = { ...(parsed.bindings || {}) };
     if (targets.length > 0) bindings.reference_images = targets;
+    if (videoTargets.length > 0) bindings.reference_videos = videoTargets;
     bindings.seconds = { node: pickId, input: 'seconds' };
     bindings.aspect_ratio = { node: pickId, input: 'aspect_ratio' };
     // 分辨率档位 → megapixels（1080p 约 2.07MP、720p 约 0.92MP、480p 约 0.41MP）
@@ -4994,6 +5258,17 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     }
   }
 
+  {
+    const pick = Object.values(effectiveParsed.workflow).find((n) => n && n.class_type === 'ZealmanH3PickReferenceMedia');
+    const allowedSides = pick ? await comboOptions(comfy, config, 'ZealmanH3PickReferenceMedia', 'image_max_side') : null;
+    const pinned = pinH3ImageMaxSide(effectiveParsed.workflow, Math.max(width, height), allowedSides);
+    if (pinned > 0) {
+      log.info('[ComfyUI视频] 参考图缩放已固定为目标长边（避免首帧二次缩放导致闪烁）', {
+        video_gen_id, target_long_side: Math.max(width, height),
+        image_max_side: pick && pick.inputs ? pick.inputs.image_max_side : undefined, nodes: pinned,
+      });
+    }
+  }
   const built = workflowStore.buildPrompt(effectiveParsed, {
     positive: positivePrompt,
     width,
@@ -5007,6 +5282,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
     first_frame: firstFrame,
     last_frame: lastFrame,
     reference_images: refNames,
+    reference_videos: refVideoNames,
   });
   if (!built.ok) return { error: built.error };
 
@@ -5021,6 +5297,8 @@ async function callComfyUIVideoApi(db, config, log, opts) {
       last_frame: !!lastFrame,
       refs: refNames.length,
       legacy_bindings: built.legacy,
+      workflow: actualWorkflow,
+      workflow_switched: actualWorkflow !== model ? model + ' → ' + actualWorkflow : undefined,
     });
     return {
       task_id: submitted.prompt_id,
@@ -5029,6 +5307,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         config_id: config.id == null ? null : Number(config.id),
         key: 'comfyui',
         prompt_id: submitted.prompt_id,
+        workflow: actualWorkflow,
       },
     };
   } catch (e) {
@@ -6025,13 +6304,18 @@ module.exports = {
   getDefaultVideoConfig,
   callVideoApi,
   callComfyUIVideoApi,
+  h3FlavorOf,
+  resolveH3RefContext,
+  clearStaleRefSlots,
   buildH3PromptPreview,
+  assembleH3Prompt,
   rewriteH3PromptEnglish,
   refreshH3EnglishCache,
   clearH3PromptCache,
   readH3PromptCache,
   pollComfyUIVideoTask,
   computeComfyVideoSize,
+  pinH3ImageMaxSide,
   h3AspectRatioLabel,
   h3MegapixelsForResolution,
   pollVideoTask,

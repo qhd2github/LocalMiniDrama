@@ -18,12 +18,36 @@ function routes(db, cfg, log) {
           return res.status(400).json({ error: '缺少必要参数' });
         }
 
-        // 1. 获取当前分镜的最新已完成视频
-        const video = db.prepare(`
-          SELECT id, local_path, video_url FROM video_generations
-          WHERE storyboard_id = ? AND status = 'completed' AND deleted_at IS NULL
-          ORDER BY created_at DESC LIMIT 1
-        `).get(storyboardId);
+        // 1. 取「当前主视频」的末帧：优先用 storyboard.video_url/local_path（界面播放/合成用的就是它），
+        //    分镜上没有视频时才回退到最新完成的生成记录。
+        //    旧实现一律取「最新生成」，于是界面显示 A、尾帧却来自 B，接上去对不上。
+        const sbRow = db.prepare('SELECT video_url, local_path FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(storyboardId);
+        const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)(\?|#|$)/i;
+        const pickByPath = (p) => {
+          const s = String(p || '').trim();
+          if (!s || !VIDEO_EXT_RE.test(s)) return null;
+          const row = db.prepare(`
+            SELECT id, local_path, video_url FROM video_generations
+            WHERE storyboard_id = ? AND status = 'completed' AND deleted_at IS NULL
+              AND (local_path = ? OR video_url = ?)
+            ORDER BY created_at DESC LIMIT 1
+          `).get(storyboardId, s, s);
+          return row || null;
+        };
+        const sbMain =
+          pickByPath(sbRow && sbRow.local_path) ||
+          (sbRow ? db.prepare(`
+            SELECT id, local_path, video_url FROM video_generations
+            WHERE storyboard_id = ? AND status = 'completed' AND deleted_at IS NULL AND video_url = ?
+            ORDER BY created_at DESC LIMIT 1
+          `).get(storyboardId, String(sbRow.video_url || '').trim()) : null);
+        const video = (sbMain && sbMain.local_path)
+          ? sbMain
+          : db.prepare(`
+            SELECT id, local_path, video_url FROM video_generations
+            WHERE storyboard_id = ? AND status = 'completed' AND deleted_at IS NULL
+            ORDER BY created_at DESC LIMIT 1
+          `).get(storyboardId);
 
         if (!video || !video.local_path) {
           return res.status(400).json({ error: '当前分镜没有可用的本地视频文件' });
@@ -76,12 +100,33 @@ function routes(db, cfg, log) {
         const outputAbsPath = path.join(imagesDir, outputFileName);
         const outputRelPath = `media/images/${outputFileName}`;
 
-        // 6. 使用 ffmpeg 提取最后一帧
-        // 使用 -sseof -1 定位到最后一秒，然后取第一帧
+        // 6. 提取「真正的最后一帧」：
+        // 旧实现用 `-sseof -1`（跳到末尾前 1 秒，再取 1 帧）→ 5 秒视频拿到的是 4 秒那一帧，
+        // 下一镜首帧就跟上一镜结尾差了一秒（人物位置对不上）。现在先用 ffprobe 取真实时长，
+        // 再定位到 dur-0.05s 取帧；探不到时长才退回 -sseof -0.3。
         log.info('[尾帧衔接] 开始提取', { from: video.local_path, to: outputRelPath });
 
+        let videoDurationSec = 0;
+        try {
+          const { getFfprobePath } = require('../utils/ffmpegPath');
+          const ffprobe = getFfprobePath && getFfprobePath();
+          if (ffprobe) {
+            const probeDur = spawnSync(ffprobe, [
+              '-v', 'error',
+              '-show_entries', 'format=duration',
+              '-of', 'default=nw=1:nk=1',
+              videoAbsPath
+            ], { encoding: 'utf8', timeout: 30000 });
+            const parsedDur = Number(String(probeDur.stdout || '').trim());
+            if (Number.isFinite(parsedDur) && parsedDur > 0) videoDurationSec = parsedDur;
+          }
+        } catch (_) { /* 探不到时长就走 -sseof 兜底 */ }
+
+        const seekArgs = videoDurationSec > 0.2
+          ? ['-ss', (Math.max(0, videoDurationSec - 0.05)).toFixed(3)]
+          : ['-sseof', '-0.3'];
         const result = spawnSync(ffmpeg, [
-          '-sseof', '-1',
+          ...seekArgs,
           '-i', videoAbsPath,
           '-update', '1',
           '-q:v', '2',
@@ -89,6 +134,7 @@ function routes(db, cfg, log) {
           '-y',
           outputAbsPath
         ], { encoding: 'utf8', timeout: 60000 });
+        log.info('[尾帧衔接] 取帧位置', { duration_sec: videoDurationSec || null, seek: seekArgs.join(' ') });
 
         if (result.error || result.status !== 0) {
           log.error('[尾帧衔接] ffmpeg 失败', { stderr: result.stderr?.slice(-500) });
@@ -150,14 +196,16 @@ function routes(db, cfg, log) {
         const newImageId = info.lastInsertRowid;
 
         // 9. 更新下一个分镜的 first_frame_image_id
-        // 先获取当前首帧（用于历史记录，如果需要）
+        // 只绑「首帧图」，绝不覆盖 storyboards.image_url / local_path：
+        // 这两个字段代表「本镜主图 / 主视频路径」，合成整集时 getVideoUrlForStoryboard() 会优先读 local_path，
+        // 被写成 jpg 后该段会被当成坏视频丢掉（曾导致成片少一段）。
         const nextSbCurrent = db.prepare('SELECT first_frame_image_id, image_url, local_path FROM storyboards WHERE id = ?').get(nextSb.id);
 
         db.prepare(`
           UPDATE storyboards
-          SET first_frame_image_id = ?, image_url = ?, local_path = ?, updated_at = ?
+          SET first_frame_image_id = ?, updated_at = ?
           WHERE id = ?
-        `).run(newImageId, imageUrl, outputRelPath, now, nextSb.id);
+        `).run(newImageId, now, nextSb.id);
 
         log.info('[尾帧衔接] 完成', {
           from_storyboard: storyboardId,

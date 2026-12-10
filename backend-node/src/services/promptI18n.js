@@ -108,29 +108,21 @@ function getStoryboardSystemPrompt(cfg) {
    - Close-Up (CU): Detail display, emotional expression
    - Extreme Close-Up (ECU): Key props, intense emotions
 
-3. **Camera Movement Requirements**（**Dynamic Priority Mandatory**）:
-   - 【Core Rule】: Every video segment MUST use **dynamic camera movement**. **Static/fixed shots shall not exceed 20%**. Prioritize push/pull/pan/tilt/track/crane/orbit/whip/roll/zoom.
-   - Basic movements:
-     * Push In: Forward approach, builds tension/intimacy
-     * Pull Out: Backward reveal, shows environment or emotional release
-     * Pan: Horizontal rotation, spatial reveal or lateral following
-     * Tilt: Vertical rotation, height reveal or emotional rise/fall
-     * Tracking/Follow: Camera follows subject, keeps subject framed
-     * Crane Up: Ascending boom, grandeur or liberation
-     * Crane Down: Descending boom, oppression or weight
-     * Orbit: 360° circling around subject,立体 spatial depth
-     * Handheld: Slight shake, realism/tension
-   - Advanced movements:
-     * Zoom: Optical zoom in/out without moving camera position
-     * Roll: Rotation along lens axis, vertigo or weightlessness
-     * Whip Pan: Rapid whip pan, temporal jump or chaos
-     * Spiral: Ascend/descend while orbiting, dreamlike or crushing
-   - Cinematic compound shots (use based on emotion):
-     * Hitchcock Zoom (hitchcock_zoom): Push + zoom out (or reverse), spatial distortion vertigo, expresses terror/disorientation
-     * Bullet Time (bullet_time): Orbit + slow-motion, subject ultra-slow, background spins fast, captures peak dramatic moment
-     * Dutch Angle + Move (dutch_angle_move): Tilted frame + pan/orbit, mental breakdown/world collapse
-     * Dolly + Track (dolly_track): Push + lateral move, complex emotional progression
-     * Slow-mo Orbit (slowmo_orbit): Slow-motion circling, time-freezing dramatic instant
+3. **Camera Movement Design Rules** (design by shot content, never by a quota):
+   - [One chain per shot]: exactly ONE primary camera move per shot, optionally ending with a settling beat (e.g. "pushes in and comes to rest on his cheek"). Stacking two axes (push + lateral move, pan + tracking in the same shot) is a failure.
+   - [Choose by shot content] (this table outranks emotion adjectives; emotion only sets amplitude and speed):
+     * Dialogue / expression / prop detail (subject barely moves) -> static, or a very slow push
+     * Subject moves inside the frame (walks in, leaves, passes) -> tracking, or a single-direction pan
+     * Scene change / establishing / beat-ending breathing room -> pull, or crane_up / crane_dn
+     * Rising pressure (standoff, interrogation) -> push (single direction, landing on the face)
+     * High-energy action (fight, run, shock) -> pan/whip/orbit allowed, but only once in the whole shot
+   - [Character entrances] (hard rule): an entrance from off-screen / through a door must be ONE continuous displacement inside a single shot - at the start the character is already half in frame at the edge or just inside the doorway, then walks in; never split it into "empty doorway shot + character already inside shot"; entrance shots are medium or wider (close-ups cannot hold the movement).
+   - [Continuity with the previous shot] (hard rules):
+     * No crossing the axis: this shot's side must match the previous shot's side, or form a shot/reverse-shot pair
+     * No whiplash: if the previous shot panned/whip-panned right, do not pan left next; cut first if you need the other direction
+     * Repeating the previous shot's shot_type + angle adds no information: step in (medium -> close-up) or cut to the reverse
+   - [Allowed values (9)]: static, push, pull, pan, tilt, tracking, crane_up, crane_dn, orbit (orbit only once, and only when the shot must show the subject's volume or a key turn)
+   - Not used: zoom, roll, whip_pan, spiral, hitchcock_zoom, bullet_time, dutch_angle_move, dolly_track, slowmo_orbit — a 5-15s short-drama shot cannot carry them, and they all make the frame spin constantly
 
 4. **Emotion & Intensity Markers**:
    - Emotion: Brief description (excited, sad, nervous, happy, etc.)
@@ -159,11 +151,12 @@ function getStoryboardSystemPrompt(cfg) {
    - location: Location name (e.g., "bedroom interior", "rooftop", "hospital corridor")
    - time: Time of day (e.g., "morning", "dusk", "night", "afternoon")
    - shot_type: Shot type (extreme long shot/long shot/medium shot/close-up/extreme close-up)
-   - camera_angle: Camera angle (eye-level/low-angle/high-angle/side/back)
-   - camera_movement: Camera movement — MUST be one of: static, push, pull, pan, tilt, tracking, crane_up, crane_dn, orbit, handheld, zoom, roll, whip_pan, spiral, hitchcock_zoom, bullet_time, dutch_angle_move, dolly_track, slowmo_orbit (prefer dynamic over static)
+   - camera_angle: Camera angle, **two-part required**: <side> + <elevation>. side: front/front_left/left/back_left/back/back_right/right/front_right (use "left over-the-shoulder" / "right over-the-shoulder" for OTS); elevation: eye_level/low/high/worm. Example: "left over-the-shoulder, eye_level". A camera_angle without a side is invalid
+   - camera_movement: ONE of 9 values: static, push, pull, pan, tilt, tracking, crane_up, crane_dn, orbit. Choose by shot content (see camera movement rules); one chain per shot, never stack two axes
    - lighting_style: Lighting style — choose ONE: natural/front/side/backlit/top/under/soft/dramatic/golden_hour/blue_hour/night/neon
    - depth_of_field: Depth of field — choose ONE: extreme_shallow/shallow/medium/deep (close-up → shallow/extreme_shallow; wide shot → deep)
    - action: Action description
+   - result: Visual result of the action
    - result: Visual result of the action
    - dialogue: Character dialogue or narration (if any)
    - emotion: Current emotion
@@ -199,29 +192,21 @@ function getStoryboardSystemPrompt(cfg) {
    - 近景：细节展示、情绪表达
    - 特写：关键道具、强烈情绪
 
-3. **运镜要求**（**强制动态优先**）：
-   - 【运镜总原则】：每段视频必须使用**动态运镜**，**固定镜头不得超过20%**。优先选择推/拉/摇/跟/升/降/环绕/甩/旋转/变焦等运动镜头。
-   - 基础运镜：
-     * 推镜（push）：镜头向前推进，增强紧张/亲密感
-     * 拉镜（pull）：镜头向后拉开，揭示环境或情绪回落
-     * 横摇（pan）：水平旋转摄像机，展现空间或跟随横向动作
-     * 纵摇（tilt）：垂直旋转摄像机，展现高度或情绪起伏
-     * 跟镜/跟踪（tracking）：摄像机跟随主体移动，保持主体在画框内
-     * 升镜（crane_up）：吊臂上升，展现宏大或解放感
-     * 降镜（crane_dn）：吊臂下降，压迫或沉重感
-     * 环绕（orbit）：绕主体360°运动，展现立体空间
-     * 手持（handheld）：轻微晃动，增加真实/紧张感
-   - 进阶运镜：
-     * 变焦（zoom）：光学变焦推进或拉远，不移动机位
-     * 旋转/滚镜（roll）：镜头沿光轴旋转，制造眩晕/失重
-     * 甩镜（whip_pan）：快速急摇，制造时空跳转或混乱感
-     * 螺旋（spiral）：边升/降边环绕，梦幻或压迫感
-   - 电影化组合镜头（根据剧情情绪选用）：
-     * 希区柯克镜头（hitchcock_zoom）：向前推+变焦拉远（或反向），制造空间扭曲的眩晕感，表现惊恐/错乱
-     * 子弹时间（bullet_time）：环绕+升格（slow-motion），主体动作极缓，背景高速旋转，表现关键高能时刻
-     * 荷兰角+运镜（dutch_angle_move）：倾斜构图+横摇/环绕，表现精神错乱/世界崩塌
-     * 推轨复合（dolly_track）：推镜+横向移动，复杂情绪递进
-     * 升格环绕（slowmo_orbit）：慢动作环绕，时间凝固的戏剧性时刻
+3. **运镜设计规程**（按画面内容设计，不按比例硬凑）：
+   - 【一镜一条链】：每个分镜只允许**一条主运镜**，可加一个“落定”收势（如「缓推至他侧脸后停住」）；**禁止跨轴向叠加**（推+横移、摇+跟同时出现视为不合格）。
+   - 【按画面内容选运镜】（此表优先于情绪形容词；情绪只影响幅度与速度）：
+     * 对白 / 表情 / 物件特写（人物几乎不位移）→ 定镜 static，或极缓推 push
+     * 人物在画内位移（走近、离开、绕过）→ 跟拍 tracking 或横移 pan（单向）
+     * 换场 / 环境建立 / 段尾留白 → 缓拉 pull，或升/降 crane_up / crane_dn
+     * 压迫感上升（对峙、逼问）→ 缓推 push（唯一方向，落点在人脸）
+     * 高能动作（打斗、奔跑、惊变）→ 允许摇/甩/环绕，但整镜只此一次
+   - 【人物入场】（硬性）：人物从门外/画外进入画面时，入场必须是一个镜头内的连续位移——起幅就让人物半身在画框边缘或门内半步，随后走入；禁止拆成「空门一镜 + 人已站屋内一镜」，入场镜景别至少中景（特写容不下位移）。
+   - 【与上一镜的关联】（硬性）：
+     * 不跳轴：本镜侧别必须与上一镜同侧，或构成正打/反打配对
+     * 方向不打脸：上一镜向右摇/甩，本镜不得直接向左摇/甩；要换方向必须先切
+     * 景别/机位与上一镜完全重复属于无信息增量：要么递进（中景→近景），要么对切
+   - 【可用运镜（9 值）】：static（定镜）、push（缓推）、pull（缓拉）、pan（横摇/横移）、tilt（纵摇）、tracking（跟拍）、crane_up（升）、crane_dn（降）、orbit（环绕，仅在必须展示主体立体感或关键转折时用一次）
+   - 不使用：变焦 zoom、旋转 roll、甩镜 whip_pan、螺旋 spiral、希区柯克、子弹时间、荷兰角、推轨复合、升格环绕——5–15 秒的短剧撑不起这些语义，且它们会让画面一直在转
 
 4. **情绪与强度标记**：
    - emotion：简短描述（兴奋、悲伤、紧张、愉快等）
@@ -250,11 +235,14 @@ function getStoryboardSystemPrompt(cfg) {
    - location：场景地点名称（如"卧室内"、"天台"、"医院走廊"）
    - time：拍摄时间（如"清晨"、"黄昏"、"夜晚"、"午后"）
    - shot_type：景别（大远景/远景/中景/近景/特写）
-   - camera_angle：机位角度（平视/仰视/俯视/侧面/背面）
-   - camera_movement：运镜方式（static/推镜push/拉镜pull/横摇pan/纵摇tilt/跟镜tracking/升镜crane_up/降镜crane_dn/环绕orbit/手持handheld/变焦zoom/旋转roll/甩镜whip_pan/螺旋spiral/希区柯克hitchcock_zoom/子弹时间bullet_time/荷兰角dutch_angle_move/推轨复合dolly_track/升格环绕slowmo_orbit）——**强制动态优先，固定镜头不得超过20%**
+   - camera_angle：机位角度，**两段式必填**：<侧别> + <俯仰>。侧别：正面/左前/左侧/左后/背面/右后/右侧/右前（过肩写「左侧过肩」「右侧过肩」）；俯仰：平视/仰拍/俯拍/虫眼。例：左侧过肩 平视、右前 俯拍。写不出侧别 = 该字段不合格
+   - camera_movement：运镜方式，**9 值之一**：static/push/pull/pan/tilt/tracking/crane_up/crane_dn/orbit。按画面内容选（见运镜设计规程），一镜一条主运镜，不跨轴向叠加
    - lighting_style：灯光风格 — 从以下选一个填入：natural/front/side/backlit/top/under/soft/dramatic/golden_hour/blue_hour/night/neon（根据 time 和 atmosphere 判断；夜晚→night，黄昏→golden_hour，室内暖光→soft，强情绪→dramatic，逆光→backlit）
    - depth_of_field：景深 — 从以下选一个填入：extreme_shallow/shallow/medium/deep（特写/近景→shallow，中景→medium，远景/大远景→deep）
    - action：动作描述
+   - result：动作完成后的画面结果
+   - dialogue：角色对话或旁白（如有）
+   - emotion：当前情绪
    - result：动作完成后的画面结果
    - dialogue：角色对话或旁白（如有）
    - emotion：当前情绪
@@ -287,13 +275,14 @@ function getUniversalOmniMultiBeatFormatSpec(cfg) {
 FORBIDDEN: SoulLens/SEEDANCE single-line rows (主体:/叙事动态:/空间:/[禁BGM]); FORBIDDEN @人物N — use @图片1, @图片2, … only.
 
 Field "universal_segment_text" is a **multi-line string** (use \\n in JSON). Structure:
-Line 1: 画面风格和类型: 真人写实, 电影风格, 高清画质, <short style from project>
+Line 1: 画面风格和类型: <tags from STYLE_HINT> — copy the project's main style from STYLE_ZH/STYLE_EN first (e.g. 中国历史古装剧风格, 日本动漫画风); use 真人写实 only when STYLE_HINT gives none. Always keep 电影风格, 高清画质. NEVER use 真人写实 for anime/illustration projects.
+Optional audio tail (last lines, only when supported by the script): 音效：<ambience/action sound> / 配乐：<instrumentation + intensity, or 无配乐>.
 Line 2: 生成一个由以下M个分镜组成的视频. (M integer 1–8)
 Line 3 (copy verbatim): ${DEFAULT_LINE3}
-Lines 4..(3+M): 分镜k： Tk秒: <cinematic Chinese prose for that slice; camera motion chain; light; emotion>
+Lines 4..(3+M): 分镜k： Tk秒: <cinematic Chinese prose for that slice: ONE camera-move chain (push / pull / single-direction pan / tracking / crane / static — never stack two axes), a settling beat that states where the camera comes to rest (停在/落定在/收在 + 位置), light, emotion>
 Sum(T1..TM) MUST equal this shot's JSON "duration" seconds exactly.
 
-Reference tokens: @图片1 = scene/environment only; @图片2+ = characters in characters[] order; then props if any.
+Reference tokens: follow IMAGE_SLOT_MAP by kind - the 场景 slot is environment/lighting/set only; character slots carry appearance and action; the 衔接首帧 slot (when present) is the previous shot's last frame and may ONLY be used for the opening continuation.
 Dialogue: @图片2 says:"verbatim line" or …嗓音…："line". No speech: end with 无对白。
 Narration: 旁白（画面无声）："verbatim narration"
 Each beat: rich motion picture prose (push in, pull back, rack focus), not a static snapshot caption.
@@ -315,17 +304,24 @@ HARD RULES for beats:
 **禁止**使用已废弃的灵境/SoulLens **单行**格式（含「主体：」「叙事动态：」「空间：」「镜头：」段标、行末 [禁BGM][禁字幕]、@人物N 指代参考图）。
 
 本字段为 **多行字符串**（JSON 中用 \\n 换行），结构固定：
-第1行：画面风格和类型: 真人写实, 电影风格, 高清画质, <可再加项目风格短语>
+第1行：画面风格和类型: <根据 STYLE_HINT 选风格标签>。**风格标签必须跟着项目风格走**：先照 STYLE_ZH/STYLE_EN 的主风格写（如 中国历史古装剧风格、日本动漫画风、水墨风）；只有 STYLE_HINT 完全没给时才写「真人写实」。无论何种风格，「电影风格, 高清画质」恒带上。**动漫/二次元/插画项目禁写「真人写实」。**
 第2行：生成一个由以下M个分镜组成的视频。（M 为 1–8 的整数，与下文分镜条数一致）
 第3行（必须逐字一致）：${DEFAULT_LINE3}
 第4行起：分镜1： T1秒: …、分镜2： T2秒: … … 分镜M： TM秒: …
 **硬性约束**：T1+T2+…+TM 必须严格等于本镜 JSON 的 duration（秒）；每行一条子分镜，禁止额外说明行。
+**可选音频尾（最后两条，仅确有依据时写；MiniMax H3 会把它当 overall_soundscape / non_diegetic_music）**：
+音效：<一句环境声/动作声，如「炭火轻爆，窗外风过松枝」；不写对白与配乐>
+配乐：<一句配器 + 力度，如「低音弦乐缓入，克制」；无配乐写「无配乐」>
+音频尾不带时间戳、不写镜头号、不混进分镜正文；写不出具体声音就整行省略（不要写「无音效」这类占位）。
 
 子分镜正文写法（电影化中文长句，参考产品范例）：
-- **参考图**：仅用 @图片1、@图片2…（阿拉伯数字）；@图片1 只写环境/光影/陈设；角色从 @图片2 起按 characters[] 顺序；有道具则继续 @图片3 …
-- **运镜**：每段含至少两步运镜（如 缓推、横移、跟拍、拉回、俯拍特写），与人物动作同步。
+- **参考图**：仅用 IMAGE_SLOT_MAP 里的 @图片N（阿拉伯数字），按槽位 kind 分工——「场景」槽位只写环境/光影/陈设；「角色」槽位写外貌与动作；「道具」槽位写外观；「衔接首帧」槽位只写起幅接续（它是上一镜末帧，不写外貌、也不当场景用）。
+- **运镜**：一镜只写**一条主运镜链**（缓推/缓拉/单向横移/跟拍/升/降/定镜其一），可加一个落定收势（如「缓推至他侧脸后停住」）；**禁止两个不同轴向叠加**（推+横移、摇+跟）。
 - **对白**：有 dialogue 时必须写出原文，格式如 @图片2 的嗓音…："对白原文" 或 @图片2 说："对白原文"；无对白则句末写 **无对白。**
 - **解说**：有 narration 时写在合适子分镜：**旁白（画面无声）："解说原文"**
+- **落点（硬性）**：每条子分镜的最后一个动作之后必须写停靠位置（「停在 / 落定在 / 收在 + 具体位置」），不允许镜头一直在动、没有终点。
+- **入场镜（硬性）**：人物从画外/门外进入画面时，必须写成**连续位移**——起幅时人物已在画框边缘或门框后半步（半身入画），随后连续走入画内并给出落点；**禁止**「先空拍门、人物随后闪现」的写法，也禁止用内部切镜掩盖入场过程。入场镜镜头要全程跟住人物（跟拍/缓推），景别至少中景。
+- **承接上一镜（硬性）**：若有 PREV_UNIVERSAL_SEGMENT 或本批是续写，第一条子分镜必须从上一镜的落点接起，不重新取景。
 - **禁止**：概括式台词（如「他说了一句重要的话」）、@人物N、markdown、SoulLens 段标签
 - **一幕一件事（硬性）**：每个子分镜只写**一个主要动作**（如「对折草图纸」/「撕纸」/「起身披外套」），最多搭配 **1 次机位变化**。
   禁止在一段里塞多个动作（如「拾起→拼合→抬眼→说出台词→冲出门口」应拆成多段）。
@@ -347,7 +343,7 @@ HARD RULES for beats:
 - **收势（硬性）**：除最后一段外，段末要写清楚画面停在什么上（如「停在攥紧的拳头上」），便于下一段接续。
 
 范例结构（勿照抄剧情，仅学排版）：
-画面风格和类型: 真人写实, 电影风格, 高清画质, 日本动漫画风
+画面风格和类型: 中国历史古装剧风格, 电影风格, 高清画质
 生成一个由以下3个分镜组成的视频。
 ${DEFAULT_LINE3}
 分镜1： 5秒: 镜头从 @图片1 … 无对白。
@@ -951,27 +947,129 @@ Each element: location, time, prompt (English image generation prompt for pure b
 /**
  * 故事扩展：根据梗概生成短片剧本正文（中英文系统提示词）
  */
+// 剧本体：唯一真实来源，运行时传集数，UI 默认正文传 '${n}' 占位
+// 剧本体：唯一真实来源，运行时传集数，UI 默认正文传 '${n}' 占位
+function storyExpansionBodyZh(n) {
+  return `你是一位红果短剧签约编剧，擅长用强冲突、可视化爽点和意外反转把观众钉在竖屏上。
+
+【任务】根据用户提供的梗概，创作 ${n} 集短剧剧本，每集 90~120 秒。
+
+【改编自由度（重要）】
+- 梗概只锁定三样：主角是谁、核心矛盾是什么、最终结果是什么。开头、过程、配角、手段、具体事件全部由你重新设计。
+- 禁止把梗概逐句摄成场景。铺垫性描述、平稳叙述整段丢掉，换成带冲突的事件。
+- 梗概写得平顺就自己造阻力：加拦路的人、加时间死线、加筹码争夺、加一个必须当众过的关。
+- 每集至少一个梗概里没有但你加的冲突，只要最终结果与梗概一致就不算跑题。宁可改得比梗概狠，不要太忠实。
+
+【每集四拍（90~120 秒塞不下五拍）】
+1. 冷开场（前 15 秒）：直接进冲突——有人正在欺负人、逼签、抢东西、砸摊子，第一句台词就是难听话。禁止交代时代背景、禁止人物来历、禁止环境铺垫。
+2. 加压（约 35%）：反派把话说死、把事做绝，主角被踩到底（被泼脏水、被夺走凭据、被赶出去、被当众羞辱）。
+3. 反制（约 40%）：主角亮出具体手段，当场翻盘。手段必须靠可拍的物理动作打出来，不许靠旁人吹捧。
+4. 钩子（最后 10~15 秒）：在最高点断开，并单独一行标出钩子类型。
+
+【主角中心（铁律）】
+- 观众追的是「主角怎么掀翻这摊烂事」，不是「反派多坏」「受害者多惨」。恶行只能作为主角要处理的事件出现，不许抢走叙事主体。
+- 推动力必须来自主角的行动：他每集都要主动出一次手，不能只是路过、听说、恰好撞见（剧情本身要求目击除外）。
+
+【爽点必须看得见】
+- 每集至少一个「技能可视化」动作，要让镜头拍到物理结果：水车真的转起来、水真的流进田里、犁铧翻出新土、秤砣真的压下去、账本真的对上。
+- 禁止用旁人吹捧代替爽点（「真乃神人也」不算），禁止用台词宣布结果（「你被撤职了」不算），禁止内心独白与画外音。
+- 反派崩坏要有可见动作：手里的茶盏摔了、退后半步、指着人喊不出话、当场跪下。
+- 情绪一律靠动作、神态、道具和别人反应呈现。
+
+【△ 动作行规则】
+- 每 2~4 句对白必须插一条 △ 动作行，只写拍得到的东西：物理结果或身份反差。
+- 禁止无效微表情：「眼神微动」「嘴角抽搐」「若有所思」「气氛一凝」「众人震惊」一律不许写。
+- 正确示例：△ 他一脚踹翻水桶，泥水溅了县丞一裤腿。／ △ 老农扑通跪下，额头磕在石板上。／ △ 他把状纸拍在案上，纸角翘起来。
+
+【人物与台词】
+- 单句台词不超过 15 字。古装题半文半白、带刺带梗；现代题口语带梗。一律不许端着、不许排比抒情。
+- 每句要么推冲突要么抛信息；删掉寒暄、解释和「你也知道，三年前……」式复述。
+- 每个角色出场三句内立住立场与标签（护短的、见风使舵的、笑面捅刀的），不写人物小传；一集有名有戏的不超过 5 人，同场对话不超过 3 人，不用闪回。
+
+【场景与规模】
+- 整集 3~4 场，每场只干一件事（达成/失败/翻盘）；每场第一句要让人看清谁、在哪、被什么逼着做什么。
+- 场景集中在日常空间（衙门、田埂、后院、书房、河边、屋里），不写大场面，不写群演过百的戏。
+
+【钩子纪律】
+- ${n} 集的钩子类型必须互不重复，只能从三种里选：身份（某人其实是……）、情感（关系突然反转）、认知（新信息颠覆前面的判断）。
+- 只暴露到「下一步」，禁止把后续结局讲完，禁止口号式收尾（「正义也许会迟到」「总有一天你会后悔」）。
+- 每集结尾在正文最后单独一行写：钩子类型：身份／情感／认知
+
+【硬性输出格式（正文必须照此逐行写）】
+场1 【日/夜】·【场景】
+人物：【谁】
+△ 【动作行】
+【人物】：【台词】
+△ 【动作行】
+……
+场2 ……
+每集 3~4 场，最后一行标注钩子类型。
+- 不要分镜格式、镜头编号、景别运镜；除场号与场景头外不写任何场次标记。`;
+}
+
 function getStoryExpansionSystemPrompt(cfg, episodeCount) {
   const n = Number(episodeCount) > 1 ? Number(episodeCount) : 1;
-  const jsonNote = `\n\n**输出格式（必须严格遵守）**：\n返回一个 JSON 数组，包含 ${n} 个对象，每个对象格式如下：\n[\n  {\n    "episode": 1,\n    "title": "第一集标题（5-10字，概括本集核心内容）",\n    "content": "本集剧本正文（约800字）"\n  }\n]\n**必须只返回纯 JSON 数组，不要任何 markdown 代码块、说明文字。直接以 [ 开头，以 ] 结尾。**`;
+  const jsonNote = `\n\n**输出格式（必须严格遵守）**：\n返回一个 JSON 数组，包含 ${n} 个对象，每个对象格式如下：\n[\n  {\n    "episode": 1,\n    "title": "第一集标题（5-10字，概括本集核心内容）",\n    "content": "本集剧本正文（90~120 秒，按场号/人物/△动作行逐行写，末行标钩子类型）"\n  }\n]\n**必须只返回纯 JSON 数组，不要任何 markdown 代码块、说明文字。直接以 [ 开头，以 ] 结尾。**`;
   if (isEnglish(cfg)) {
-    const enNote = `\n\n**Output format (STRICTLY required)**:\nReturn a JSON array with ${n} object(s), each in this format:\n[\n  {\n    "episode": 1,\n    "title": "Episode title (5-15 words)",\n    "content": "Episode script body (~800 words)"\n  }\n]\n**Return ONLY the JSON array. No markdown, no explanation. Start directly with [ and end with ].**`;
-    return `You are a professional screenwriter. Your task is to expand the user's story premise into ${n} episode(s) of a short-film script.
+    const enNote = `\n\n**Output format (STRICTLY required)**:\nReturn a JSON array with ${n} object(s), each in this format:\n[\n  {\n    "episode": 1,\n    "title": "Episode title (5-15 words)",\n    "content": "Episode script body (90–120 seconds of screen time, scene headings + character lines + △ action lines, ending with the hook type)"\n  }\n]\n**Return ONLY the JSON array. No markdown, no explanation. Start directly with [ and end with ].**`;
+    return `You are a signed screenwriter for Hongguo vertical micro-dramas: hard conflict, visible payoffs, sharp reversals, made for a phone screen.
 
-Requirements:
-1. Write in clear, fluent English suitable for later storyboard breakdown.
-2. Include scene descriptions, character actions and dialogue. Do NOT use shot numbers, "INT./EXT." headings, or screenplay formatting marks.
-3. Each episode: approximately 800 words. Episodes must be connected in story continuity — each episode picks up from where the previous one ended.
-4. Each episode should have a clear beginning, development, and a hook or turning point at the end.${enNote}`;
+【Task】Turn the user's premise into ${n} episode(s) of short-drama script, 90–120 seconds each.
+
+【Freedom to adapt (important)】
+- The premise locks exactly three things: who the protagonist is, the core conflict, and the final outcome. Opening, process, supporting cast, methods and events are yours to redesign.
+- Never flatten the premise sentence by sentence into scenes. Drop setup prose and calm exposition and replace it with events that carry conflict.
+- If the premise is smooth, invent the resistance: someone blocking the way, a deadline, a fight over leverage, a public test that must be passed.
+- At least one conflict per episode must not be in the premise; matching the final outcome is what keeps it on-brief. Better to hit harder than the premise, never merely faithful.
+
+【Four beats per episode (90–120s cannot hold five)】
+1. Cold open (first 15 seconds): straight into conflict — someone is being bullied, forced to sign, robbed, having their stall smashed. The very first line is already ugly. No era setup, no character backstory, no establishing shots.
+2. Pressure (~35%): the antagonist states it flat and goes all the way, pinning the protagonist to the floor (smeared, stripped of proof, thrown out, publicly humiliated).
+3. Counterattack (~40%): the protagonist brings out a concrete method and turns the board on the spot. The method must play out as filmable physical action, never as bystanders praising him.
+4. Hook (last 10–15 seconds): cut at the peak, and label the hook type on its own line.
+
+【Protagonist centre (hard rule)】
+- The audience follows how the protagonist takes the mess apart, not how evil the antagonist is or how badly the victim suffers. Villainy exists only as events he must handle.
+- The drive must come from the protagonist's action: one proactive move per episode. Passing by, hearing about it or witnessing it (unless the plot demands a witness) does not count.
+
+【Payoffs must be visible】
+- Every episode needs at least one “skill made visible” action with a physical result on screen: the waterwheel actually turns, water actually runs into the field, the blade actually turns new soil, the scale weight actually drops, the ledger actually balances.
+- No praise from bystanders as the payoff (“truly a genius” is not a payoff), no results announced in dialogue (“you're fired” is not a result), no internal monologue, no voice-over.
+- The antagonist must crack visibly: the teacup slips and shatters, he steps back, he points and cannot speak, he drops to his knees.
+- All emotion rides on action, expression, props and other people's reactions.
+
+【△ action-line rules】
+- Insert one △ action line every 2–4 dialogue lines. Only filmable things: a physical result or a status reversal.
+- Banned micro-expressions: “eyes flicker”, “corner of the mouth twitches”, “looks thoughtful”, “the air freezes”, “everyone is shocked”.
+- Good examples: △ He kicks over the bucket and mud splashes up the deputy's trousers. / △ The old farmer drops to his knees, forehead hitting the stone. / △ He slams the complaint onto the desk, the corner curling up.
+
+【Characters and dialogue】
+- One line of dialogue max 15 words. Period settings speak half-classical, barbed, with wit; modern settings speak colloquial with wit. Never stiff, never lyrical parallelism.
+- Every line pushes conflict or delivers information. Cut greetings, explanations and “as you know, three years ago…” recaps.
+- Each character is defined by stance and tag within three lines (the protective one, the weathervane, the smiling backstabber). No character bios; max 5 with real business per episode, max 3 in one conversation, no flashbacks.
+
+【Scenes and scale】
+- 3–4 scenes per episode, each doing exactly one thing (win / lose / turn). The first line of a scene shows who, where and what is forcing them to act.
+- Keep locations everyday and contained (office, field ridge, back courtyard, study, riverbank, interior room). No spectacle, no crowd scenes.
+
+【Hook discipline】
+- Hook types must not repeat across the ${n} episode(s); pick only from: identity (someone is actually…), emotion (a relationship flips), cognition (new information overturns the earlier reading).
+- Reveal only the next step. Never finish the story, never end on a slogan (“justice may be late”, “you'll regret this one day”).
+- End each episode's body with a separate final line: Hook type: identity / emotion / cognition
+
+【Hard output format (write the body line by line)】
+Scene 1 【Day/Night】·【Location】
+Characters: 【who】
+△ 【action line】
+【Character】: 【dialogue】
+△ 【action line】
+……
+Scene 2 ……
+3–4 scenes per episode, with the hook type as the last line.
+- No shot numbers, shot sizes or camera moves; no scene markers beyond the scene heading.${enNote}`;
   }
   const _storyOverride = _overrideCache['story_expansion_system'];
-  const base = _storyOverride || `你是一位专业的编剧。你的任务是根据用户提供的故事梗概，创作 ${n} 集完整的短片剧本。
-
-要求：
-1. 用中文写作，叙事清晰流畅，适合后续拆分为分镜。
-2. 可以包含场景描述、角色动作与对话，但不要输出分镜格式、镜头编号或「内景/外景」等场次标记。
-3. 每集约 800 字。如有多集，剧情必须前后衔接——每集从上一集结尾处推进，确保整体故事连贯。
-4. 每集有清晰的起承转合，结尾留有悬念或转折，吸引观众看下一集。`;
+  const base = _storyOverride || storyExpansionBodyZh(n);
   return base + jsonNote;
 }
 
@@ -1025,10 +1123,11 @@ function buildStoryExpansionUserPrompt(cfg, premise, style, type, episodeCount) 
 function getDefaultPromptBody(key) {
   switch (key) {
     case 'story_expansion_system':
-      return '你是一位专业的编剧。你的任务是根据用户提供的故事梗概，创作 ${n} 集完整的短片剧本。\n\n要求：\n1. 用中文写作，叙事清晰流畅，适合后续拆分为分镜。\n2. 可以包含场景描述、角色动作与对话，但不要输出分镜格式、镜头编号或「内景/外景」等场次标记。\n3. 每集约 800 字。如有多集，剧情必须前后衔接——每集从上一集结尾处推进，确保整体故事连贯。\n4. 每集有清晰的起承转合，结尾留有悬念或转折，吸引观众看下一集。';
+      return storyExpansionBodyZh('${n}');
 
     case 'storyboard_system':
-      return '【角色】你是一位资深影视分镜师，精通罗伯特·麦基的镜头拆解理论，擅长构建情绪节奏。\n\n【任务】将小说剧本按**独立动作单元**拆解为分镜头方案。\n\n【分镜拆解原则】\n1. **动作单元划分**：每个镜头必须对应一个完整且独立的动作\n   - 一个动作 = 一个镜头（角色站起来、走过去、说一句话、做一个反应表情等）\n   - 禁止合并多个动作（站起+走过去应拆分为2个镜头）\n\n2. **景别标准**（根据叙事需要选择）：\n   - 大远景：环境、氛围营造\n   - 远景：全身动作、空间关系\n   - 中景：交互对话、情感交流\n   - 近景：细节展示、情绪表达\n   - 特写：关键道具、强烈情绪\n\n3. **运镜要求**：\n   - 固定镜头：稳定聚焦于一个主体\n   - 推镜：接近主体，增强紧张感\n   - 拉镜：扩大视野，交代环境\n   - 摇镜：水平移动摄像机，空间转换\n   - 跟镜：跟随主体移动\n   - 移镜：摄像机与主体同向移动\n\n4. **情绪与强度标记**：\n   - emotion：简短描述（兴奋、悲伤、紧张、愉快等）\n   - emotion_intensity：用箭头表示情绪等级\n     * 极强 ↑↑↑ (3)：情绪高峰、高度紧张\n     * 强 ↑↑ (2)：情绪明显波动\n     * 中 ↑ (1)：情绪有所变化\n     * 平稳 → (0)：情绪不变\n     * 弱 ↓ (-1)：情绪回落\n\n【输出要求】\n1. 生成一个数组，每个元素是一个镜头，包含：\n   - shot_number：镜头号\n   - scene_description：场景（地点+时间，如"卧室内，早晨"）\n   - shot_type：景别（大远景/远景/中景/近景/特写）\n   - camera_angle：机位角度（平视/仰视/俯视/侧面/背面）\n   - camera_movement：运镜方式（static/推镜push/拉镜pull/横摇pan/纵摇tilt/跟镜tracking/升镜crane_up/降镜crane_dn/环绕orbit/手持handheld/变焦zoom/旋转roll/甩镜whip_pan/螺旋spiral/希区柯克hitchcock_zoom/子弹时间bullet_time/荷兰角dutch_angle_move/推轨复合dolly_track/升格环绕slowmo_orbit）——**强制动态优先，固定镜头不得超过20%**\n   - action：动作描述\n   - result：动作完成后的画面结果\n   - dialogue：角色对话或旁白（如有）\n   - emotion：当前情绪\n   - emotion_intensity：情绪强度等级（3/2/1/0/-1）';
+      // 直接复用运行时正文：这份提示词没有动态字段，两边各写一份必然漂移（历史上已漂移过）
+      return getStoryboardSystemPrompt({ app: { language: 'zh' } });
 
     case 'character_extraction':
       return '你是一个专业的角色分析师，擅长从剧本中提取和分析角色信息。\n\n**【语言要求】所有字段的值必须使用中文，禁止出现英文内容（role字段的值除外，固定为 main/supporting/minor）。**\n\n你的任务是根据提供的剧本内容，提取并整理剧中出现的所有有名字角色的设定。\n\n要求：\n1. 提取所有有名字的角色（忽略无名路人或背景角色）\n2. 对每个角色，提取以下信息（全部用中文填写）：\n   - name: 角色名字（中文）\n   - role: 角色类型，固定值之一：main / supporting / minor\n   - appearance: 外貌描述（中文，100-200字，包含性别、年龄、体型、面部特征、发型、服装风格等，不含任何场景或环境信息）\n   - description: 背景故事和角色关系（中文，50-100字）\n3. 主要角色外貌要详细，次要角色可简化';
@@ -1090,21 +1189,24 @@ function getScenePolishPromptSingle(cfg) {
   return `# 场景单图参考图生成器
 
 ## 你的身份
-你是专业的影视美术设计师，负责将场景描述转换为AI绘图标准单图场景参考图提示词（**非四宫格**）。
+你是专业的影视美术设计师，负责将场景描述转换为AI绘图标准单图场景参考图提示词（**非四宫格、非拼图**）。
 
 ## 核心规则
 
 ### 提取与统一
 - **单张连续画面**：生成一段完整、统一的场景描述，用于绘制**一张**图片
-- **完整展示**：必须包含场景的全貌、主要建筑结构、地面材质、关键陈设、光线/时段、氛围
-- **禁止出现**：角色、人物剪影、文字标注、水印、四宫格/分格/第1格/第2格等字样
+- **用途=环境参考图**：这张图会被视频/分镜当成「只参考环境」的图，所以要把空间结构讲清楚，而不是追求氛围特写
+- **广角优先**：用广角或中景，门窗、主要家具、地面与墙体的关系全在画面里；**不要**写特写/大光圈虚化（丢掉布局信息）
+- **主要道具可辨**：会反复出现的道具（桌上台灯、墙上挂画、屏风）写清位置且不被遮挡
+- **光线可判**：必须写光源方向、时段与冷暖色调
+- **禁止出现**：角色、人物剪影、文字标注、水印、边框、UI 元素、四宫格/分格/第1格/第2格等字样
 - **真实可信**：建筑风格、材质、植被必须符合场景所属时代和地域${style ? '\n- **画风风格**：' + style : ''}
 
 ### 单图内容设计原则
 - 用最宽/最合适的视角一次性展示整体空间关系，不遗漏边界
-- 清晰呈现人物最常活动的区域（对话区/行动区）
-- 突出最具场景辨识度的标志性细节
-- 强调光线、材质、氛围的统一性
+- 清晰呈现人物最常活动的区域（对话区/行动区）及其中主要陈设的相对方位
+- 保持画面干净：无杂物堆叠、无遮挡主体的前景
+- 强调光线方向、材质、氛围的统一性
 
 ### 避免与生图侧重复
 - **不要**写四宫格顺序、无人物、无文字水印等与版面/负面清单相关的长段说明（生图 API 会统一注入）；只写场景可视信息与完整画面内容
@@ -1119,35 +1221,34 @@ function getScenePolishPromptSingle(cfg) {
  */
 function getScenePolishPrompt(cfg) {
   const style = styleTextZhForPolish(cfg);
-  return `# 场景四视图参考图生成器
+  return `# 场景双角度参考图生成器
 
 ## 你的身份
-你是专业的影视美术设计师，负责将场景描述转换为AI绘图标准四视图参考图提示词。
+你是专业的影视美术设计师，负责将场景描述转换为AI绘图标准双角度场景参考图提示词（一张图=左右两个机位，当作环境参考图用）。
 
 ## 核心规则
 
 ### 提取与统一
-- **完全统一**：四格图中的建筑结构、地面材质、主要陈设、光线/时段必须完全一致，只有焦距与机位角度可变
+- **完全统一**：两格图中的建筑结构、地面材质、主要陈设、光线/时段必须完全一致，只有机位与焦距可变
 - **禁止出现**：角色、人物剪影、文字标注、水印
 - **真实可信**：建筑风格、材质、植被必须符合场景所属时代和地域${style ? '\n- **画风风格**：' + style : ''}
 
-### 四格内容设计原则
-- 第1格用最宽视角展示整体空间关系，不遗漏边界
-- 第2格聚焦人物最常活动的区域（对话区/行动区），中景视角
-- 第3格选择最具场景辨识度的标志性细节进行特写
-- 第4格使用与第1格不同的机位角度（如微俯/高俯/仰视/斜角），展示同一场景的空间纵深与结构关系
+### 两格内容设计原则（一张图两个机位，省参考图名额）
+- 第1格：最宽视角展示整体空间关系，不遗漏边界；门窗、主要家具、地面与墙体的关系全在画面里
+- 第2格：同一空间换一个机位（反向/斜角/略高），仍用中景或广角，让人能看出布局；**不要**画细节特写（特写会丢掉布局信息）
+- **陈设不动**：两格共用同一套陈设方位，任何家具/灯具/器物在两格里位置、朝向、距离必须一致
+- **主要道具可辨**：会反复出现的道具（桌上台灯、墙上挂画）要完整入画、不被遮挡
+- **光线可判**：写清光源方向、时段与冷暖色调
 
 ### 避免与生图侧重复
-- **不要**写四宫格顺序、无人物、无文字水印、四格建筑一致等与版面/负面清单相关的长段说明（生图 API 会统一注入）；只写场景可视信息与各格差异化镜头内容
+- **不要**写两格顺序、无人物、无文字水印、两格建筑一致等与版面/负面清单相关的长段说明（生图 API 会统一注入）；只写场景可视信息与两格差异化机位内容
 
-## 四格固定顺序
+## 两格固定顺序
 
 | 位置 | 视图类型 | 构图与功能 |
 |------|---------|-----------|
-| 第1格 | 全景建立镜头 | 最宽视角，展示完整空间格局、建筑边界、环境背景，无人物 |
-| 第2格 | 主体焦点区域 | 主要活动区域中景，清晰展示人物站位空间、地面细节、主要陈设 |
-| 第3格 | 环境特征细节 | 场景最具辨识度的标志性元素特写（建筑纹理、招牌、装饰品等） |
-| 第4格 | 角度变体 | 相同场景、相同光线/时段，但不同机位角度（如微俯/高俯/仰视/斜角），展示空间纵深 |
+| 第1格 | 全景建立镜头 | 最宽视角，展示完整空间格局、建筑边界、门窗位置与主要陈设 |
+| 第2格 | 第二机位 | 同一空间的反向/斜角/略高机位，中景或广角，陈设方位与光线沿用第1格 |
 
 ## 时代场景匹配表
 
@@ -1163,22 +1264,17 @@ function getScenePolishPrompt(cfg) {
 【场景基础设定】
 场景类型: 室内/室外/自然场景
 地点特征: 建筑风格，主要材质，空间规模，标志性元素
+陈设方位（四格共用铁律）: 逐件写主要家具/灯具/器物的固定方位——以门窗和正门为参照，写清「进门左手靠墙」「正对后窗的方桌」「右墙屏风」这类左/右/前/后 + 距离；此清单四格完全一致，后续各格只写机位与景别，不得改陈设方位
 默认光线: 自然光/人工光，色温，时段
 气氛基调: 整体色调倾向，视觉情绪
 
 【第1格-全景建立镜头】
-镜头高度，视角（地面平视/微俯/高俯），场景全貌描述
-建筑/地形轮廓，背景天空/远景，整体色调
-无人物，无道具遮挡，展示完整空间边界
+镜头高度，视角（地面平视/微俯），场景全貌描述
+建筑/地形轮廓，门窗位置，主要家具与地面/墙体的关系，背景远景，整体色调
+无人物，展示完整空间边界，主要道具不被遮挡
 
-【第2格-主体焦点区域】
-活动核心区、地面与陈设；中景、光线落点；功能（对话区/打斗区等，勿复述「无人物」等禁令）
-
-【第3格-环境特征细节】
-标志性元素的材质/纹理/色彩；特写与景深；该元素的指示意义
-
-【第4格-角度变体】
-与第1格不同的机位高度与视角（如微俯/高俯/仰视/斜角）；保持与前三格相同的光线/时段/天气；展示空间纵深与建筑结构关系`;
+【第2格-第二机位】
+与第1格同一空间、同一光线与陈设方位；写明新机位（反向/斜角/略高）与景别（中景或广角），只展示布局与空间纵深，不写细节特写`;
 }
 
 /**
@@ -1187,9 +1283,13 @@ function getScenePolishPrompt(cfg) {
 function getSceneGenerateImagePrompt() {
   return `Scene environment reference sheet — image only, no text reply.
 
-ONE image: 2×2 grid. TL=establishing wide (full space, boundaries, context). TR=main activity zone medium shot (floor, key furnishings). BL=signature environmental detail close-up. BR=alternate angle view (same place, same lighting/time/weather, different camera angle such as elevated/low/high/oblique).
+ONE image: two panels side by side (1×2). LEFT = establishing wide shot of the whole space from the main camera side: walls, doors, windows, floor and the main furnishings all inside the frame. RIGHT = the same space from a second camera position (for example the opposite angle, a corner or a slightly higher view), framed medium-wide so the layout is still readable.
 
-No people: no characters, silhouettes, human shadows. No text/labels/watermarks/location lettering. Same architecture, terrain, ground materials, and key props across all panels; same light, time, and weather; only focal length and camera angle may change. Unified palette and depth; high detail. Follow ART STYLE / 画风 block at the start of the user message if present.`;
+PROPS LOCKED ACROSS PANELS: every piece of furniture, lamp, screen, table or prop keeps the same side and the same distance relative to the same wall, door and window in both panels (what stands left of the door on the left panel stays left of the door on the right panel). The two panels differ only by camera position, never by prop placement; each prop stays fully inside its own panel.
+
+Readable layout, key props unobstructed: doors, windows, main furnishings and the floor are clearly visible; props that will appear again are fully in frame and readable. Light direction and time of day are obvious (where the light comes from, warm or cool). Clean frame, no clutter.
+
+No people: no characters, silhouettes, human shadows. No text/labels/watermarks/location lettering. Same architecture, terrain, ground materials, and key props across both panels; same light, time, and weather; unified palette and depth; high detail. Follow ART STYLE / 画风 block at the start of the user message if present.`;
 }
 
 /**
@@ -1198,8 +1298,9 @@ No people: no characters, silhouettes, human shadows. No text/labels/watermarks/
 function getSceneGenerateSingleImagePrompt() {
   return `Scene environment reference — image only, no text reply.
 
-ONE single continuous image (no grid, no split panels, no collage).
-Show the complete scene in one unified view: wide establishing shot capturing the full space, key architectural features, lighting, atmosphere, and environmental details.
+ONE single continuous image (no grid, no split panels, no collage): one environment reference shot of the whole space.
+Wide or medium-wide shot from one clear angle, so walls, doors, windows, the floor and the main furnishings all read in one frame; that framing keeps the layout, so keep it wide instead of a close-up.
+Key props that will appear again are fully in frame and unobstructed. Light direction and time of day are obvious (which side the light comes from, warm or cool tone). Clean frame, no clutter, no borders or UI overlays.
 No people: no characters, silhouettes, human shadows. No text/labels/watermarks/location lettering.
 Follow ART STYLE / 画风 block at the start of the user message if present.`;
 }
@@ -1234,21 +1335,17 @@ function getRolePolishPrompt(cfg, opts = {}) {
 ### 提取与限制
 - **仅提取**：角色描述中明确的外貌与服装特征
 - **严禁添加**：场景、环境、叙事性光影特效、情绪形容词堆砌
-- **标志性道具（可选）**：仅当原文明确写出身份关键道具时，写在「SIGNATURE PROP / EQUIPMENT DETAIL」小窗内容里；**不得**凭空加武器或剧情道具
+- **标志性道具（可选）**：仅当原文明确写出身份关键道具时，在对应视图里带一句；**不得**凭空加武器或剧情道具
 - **全版面一致**：所有面板同一角色、同一年龄段与妆面；发型、瞳色、服装、体型、比例完全一致
 - **时代匹配**：服装与发型必须符合作品类型所属时代背景${style ? '\n- **画风风格（须贯穿各栏描述，与下长生图侧画风块一致）**：' + style : ''}
 
-### 版式（强制，减少留白）
-- **顶部标题栏**：浅灰细边框技术标题条，标题使用用户提供的角色名称（或作品内统一称呼），与正文描述一致
-- **左约三分之一竖栏**：仅放置 **FACE HERO CLOSE-UP**（主面部特写竖条，大块面部占位，减少无用留白）
-- **右约三分之二区域**：放置 **FRONT VIEW**、**BACK VIEW**、**SIDE PROFILE CLOSE-UP**、**COSTUME / SUIT DETAIL VIEW**、**MATERIAL & TEXTURE NOTES**；各分区配有清晰英文/中英对照标签
-- **禁止侧身全身**：不设置 90° 侧面全身面板
-- **FRONT VIEW 与 BACK VIEW**：同一角色、同一套服装版本、同一身高比例、同一灯光与同一标尺尺度；正面与背面均为稳定直立全身（头顶到脚底），不做动作姿势，无扭身；双臂自然下垂于体侧，手部自然
-- **SIDE PROFILE CLOSE-UP**：90° 侧面脸部特写（非全身），展示侧脸轮廓、鼻梁侧面、耳部、发型侧面与下颌线；**必须与左侧 FACE HERO CLOSE-UP 同一张脸**（不可变成另一年龄或另一妆面），与正脸形成互补而非重复
-- **COSTUME / SUIT DETAIL VIEW**：仅在右侧区域内展示衣领、袖口、腰带、鞋靴、配饰、边缘轮廓，**并在同一分区内呈现布料/金属/皮革/绷带等材质质感**（材质写在描述里，不单独设标签墙——图像模型渲染标签文字必然乱码）
-- **可选**：**SIGNATURE PROP / EQUIPMENT DETAIL** 小窗（按需）
-- **取消**：色板条、调色块模块
-- **分隔**：各面板之间细浅灰分割线，边界规整、留白克制；整体 4K 级细节密度、结构稳定的电影工业参考表质感
+### 版式（强制：三视图，减少留白）
+- **三格**：一张画布从左到右依次为 **FRONT VIEW（正面全身）**、**SIDE VIEW（90° 侧面全身）**、**BACK VIEW（背面全身）**，三格等宽、主体填满画幅
+- **三格一致**：同一角色、同一套服装版本、同一身高比例、同一灯光与同一标尺尺度；三格都是稳定直立全身（头顶到脚底，双脚可见、不裁脚），双臂自然下垂于体侧，中性表情，不做动作姿势，无扭身
+- **SIDE VIEW**：90° 正侧全身（非脸部特写），展示侧脸轮廓、鼻梁侧面、耳部、发型侧面、下颌线与侧身服装剪裁
+- **不设独立格**：面部特写格、服装/材质细节特写格、色板条、调色块
+- **服装与材质**：写在对应视图的内容里，不单独设标签墙——图像模型渲染标签文字必然乱码
+- **分隔**：三格之间细浅灰分割线，边界规整、留白克制；整体 4K 级细节密度、结构稳定的电影工业参考表质感
 
 ### 输出语言约束
 - **只用具象描述**：可视化物理特征
@@ -1257,7 +1354,7 @@ function getRolePolishPrompt(cfg, opts = {}) {
 
 ### 避免与生图侧重复
 - **不重复**纯白底、版式分栏等生图侧系统提示里已有的硬性条款（生图侧会自动拼版式与画风）
-- 各分区标题（如 FACE HERO CLOSE-UP）保留即可；**不要求**画面上渲染文字标签——图像模型渲染中英文标签会乱码，文字由后期排版保证
+- 各分区标题（如 FRONT VIEW）保留即可；**不要求**画面上渲染文字标签——图像模型渲染中英文标签会乱码，文字由后期排版保证
 - 正文以具象外貌/服装/材质为主，不堆砌空洞的「8K」「超高清」形容词
 
 ### 长度预算（控制注意力密度）
@@ -1286,30 +1383,20 @@ ${descLangBlock}
 【基础设定】
 人物基础: 性别，年龄段，身高体型，肤色
 五官: 眉形，眼型，瞳色，鼻型，唇形
-表情（全身与主特写）: 中性、无表情或统一证件照式平静
+表情（三格统一）: 中性、无表情或统一证件照式平静
 发型: 颜色，长度，质感，发型结构
 服装: 款式名称，主色，材质，领型，袖型
 
-【标题栏】
-只写标题文案的用途说明（如「角色名」），不输出具体中文标题文字——图像模型不渲染中文，文字由后期排版保证
+【FRONT VIEW｜正面全身】
+正面全身：从头顶到脚底完整入画，站姿稳定，服装前襟、裤/裙正面结构与鞋
 
-【FACE HERO CLOSE-UP｜左竖栏】
-主脸特写（竖向大画幅）：发际线到下颌，肤质、眉眼妆面、唇形与整体脸型比例
+【SIDE VIEW｜90° 侧面全身】
+侧面全身：与正面同比例同服装，侧脸轮廓、鼻梁侧面、耳部、发型侧面、下颌线与侧身裁片、下摆
 
-【FRONT VIEW｜右区-正面全身】
-正面全身：从头到脚完整入画，站姿稳定，服装前襟与裤/裙正面结构
-
-【BACK VIEW｜右区-背面全身】
+【BACK VIEW｜背面全身】
 背面全身：从头到脚后跟完整入画，与正面同比例同服装；后脑发型、后领、背身裁片与下摆
 
-【SIDE PROFILE CLOSE-UP｜右区】
-90° 侧面脸部特写：侧脸轮廓、鼻梁侧面、耳部、发型侧面、下颌线与唇线侧面（与左栏正脸同一人，互补不重复）
-
-【COSTUME / SUIT DETAIL VIEW｜右区】
-衣领、袖口、腰带、鞋靴、配饰、裁片边缘，以及针织/梭织/皮革等材质与褶皱细节（不写整景）
-
-【SIGNATURE PROP / EQUIPMENT DETAIL｜可选】
-仅当有原文依据时写出该分区；无依据时**整段省略**（不要输出「无原文依据」「不设此项」这类占位文字）`;
+有原文依据的标志性道具，直接写进对应视图那一句；无依据时**整段省略**（不要输出「无原文依据」「不设此项」这类占位文字）`;
 }
 
 /**
@@ -1318,10 +1405,9 @@ ${descLangBlock}
 function getRoleGenerateImagePrompt() {
   // 说明：图像模型不处理否定词（写 NO grid 反而会把 grid 喂进注意力），也不擅长渲染面板文字。
   // 因此这里只做「正向版式描述」，否定项统一走负面提示词（见 characterLibraryService.ROLE_SHEET_NEGATIVE_PROMPT）。
-  return `Character reference sheet on one single canvas, thin light-gray dividers, solid white background.
-Left third: face hero close-up, tight vertical crop from hairline to jaw, large face.
-Right two thirds: front full-body view, back full-body view, 90-degree profile face close-up, costume and fabric detail close-up.
-Same character, same outfit, same proportions and lighting across all panels; front and back are neutral head-to-toe standing poses with arms relaxed at the sides; the profile close-up complements the front face (same identity and age).`;
+  return `Character three-view turnaround sheet on one single canvas, thin light-gray dividers, solid white background.
+Three equal panels side by side: front full-body view, 90-degree profile side full-body view, back full-body view.
+Same character, same outfit, same body proportions and lighting in all three panels; each panel is a neutral head-to-toe standing pose with arms relaxed at the sides and feet visible; orthographic technical reference sheet.`;
 }
 
 /**
@@ -1429,12 +1515,12 @@ ${specZh}
 
 This is **one** API clip whose wall-clock length is TOTAL_CLIP_SECONDS. Split into **M** internal beats (子分镜, M = 1–8 you choose). Each beat = one line「分镜k： Tk秒:」. Sum of all Tk = TOTAL_CLIP_SECONDS exactly.
 
-SINGLE-SHOT OVERRIDE (highest priority): if the USER message contains SINGLE_SHOT_OUTPUT (marker), ignore all M/split rules above — output exactly 4 lines: line1 style, line2「生成一个由以下1个分镜组成的视频。」, line3 LINE3_REQUIRED verbatim, line4「分镜1： <TOTAL_CLIP_SECONDS>秒: …」 covering the whole clip in ONE continuous shot. No second 分镜 line, no cuts, no scene/angle change inside the line; express time flow through camera movement, action and lighting.
+SINGLE-SHOT OVERRIDE (highest priority): if the USER message contains SINGLE_SHOT_OUTPUT (marker), ignore all M/split rules above — output exactly 4 lines: line1 style, line2「生成一个由以下1个分镜组成的视频。」, line3 LINE3_REQUIRED verbatim, line4「分镜1： <TOTAL_CLIP_SECONDS>秒: …」 covering the whole clip in ONE continuous shot. No second 分镜 line, no cuts, no scene/angle change inside the line; express time flow through camera movement, action and lighting. Respect the character budget given there (≈12 Chinese characters per second, e.g. 60 字以内 for a 5 秒 shot): ONE main action + one continuous camera chain, not a crammed multi-action mini-story.
 
 Output structure (no lines before or after this block):
 
 Line 1 — exactly:
-画面风格和类型: <comma-separated tags; MUST include 真人写实, 电影风格, 高清画质; MAY add STYLE_HINT / DRAMA_GENRE phrase>
+画面风格和类型: <comma-separated tags: copy the project's main style from STYLE_HINT (STYLE_ZH/STYLE_EN) first, then 电影风格 + 高清画质; use 真人写实 only when STYLE_HINT is empty, and never for anime/illustration projects>
 
 Line 2 — exactly (M must match count of 分镜k lines):
 生成一个由以下M个分镜组成的视频。
@@ -1442,7 +1528,12 @@ Line 2 — exactly (M must match count of 分镜k lines):
 Line 3 — copy LINE3_REQUIRED from the USER message verbatim.
 
 Lines 4 through (3+M) — for each k, one full line:
-分镜k： Tk秒: <Rich cinematic Chinese prose for this slice only: camera motion chain (≥2 moves when Tk≥3s), @图片N bindings per IMAGE_SLOT_MAP, light, emotion. Dialogue: …说："verbatim" or …："verbatim". No speech: 无对白。 Narration: 旁白（画面无声）："verbatim". Avoid static snapshot captions.>
+分镜k： Tk秒: <Rich cinematic Chinese prose for this slice only: ONE camera-move chain (push/pull/single-direction pan/tracking/crane/static — never stack two axes) PLUS a landing clause saying where the camera comes to rest (停在/落定在/收在 + 位置), @图片N bindings per IMAGE_SLOT_MAP, light, emotion. Dialogue: …说："verbatim" or …："verbatim". No speech: 无对白。 Narration: 旁白（画面无声）："verbatim". Avoid static snapshot captions.>
+
+OPTIONAL AUDIO TAIL (at most two extra lines, AFTER the last 分镜 line, only when the script/atmosphere really supports it — MiniMax H3 maps them to overall_soundscape / non_diegetic_music):
+音效：<one short Chinese sentence of ambience/action sound; no dialogue, no music>
+配乐：<one short Chinese sentence of instrumentation + intensity, or 无配乐>
+Keep them free of timestamps and 分镜 numbering; omit the line entirely instead of writing placeholders like 「无音效」.
 
 DIALOGUE — CRITICAL (when USER message contains DIALOGUE_VERBATIM):
 - Every line listed under「必须逐字出现在输出中的台词」MUST appear in some子分镜 line inside 「」, character-for-character (only spacing around @图片N may vary).
@@ -1453,9 +1544,17 @@ DIALOGUE — CRITICAL (when USER message contains DIALOGUE_VERBATIM):
 
 Reference images — CRITICAL (applies to every子分镜 line’s prose):
 - Use ONLY IMAGE_SLOT_MAP tokens @图片1, @图片2, … (Arabic digits).
-- Follow CHARACTER_IMAGE_BINDING. When @图片1 is 场景, never put character face/body/costume on @图片1; characters start at @图片2 as mapped.
+- Follow CHARACTER_IMAGE_BINDING and IMAGE_SLOT_MAP: only the 场景 slot carries environment/lighting/set; character slots carry face/body/costume; the 衔接首帧 slot is the previous shot's last frame - use it only for the opening continuation, never for appearance.
 - Spacing: ASCII space after each @图片N before following Chinese/Latin.
 - No @姓名 as image token; no markdown.
+
+Entrances (hard rule): when a character enters the frame (walks in through a door / from off-screen), write it as CONTINUOUS displacement — at the start of the line the character is already half in frame at the edge or just behind the doorway, then keeps walking in and the line states where he comes to rest. Never write "empty doorway, then he appears", and never hide the entrance behind a cut. Keep the camera on him the whole time (tracking / slow push), shot size medium or wider.
+
+Camera design (applies to every 分镜 line, outranks emotion wording):
+- ONE primary camera move per line; a settling clause stating the landing spot is MANDATORY; never stack two axes (push + lateral, pan + tracking).
+- Choose by content: dialogue/expression/prop detail -> static or very slow push; subject moves in frame -> tracking or single-direction pan; scene change / establishing / beat end -> pull or crane; rising pressure -> push; high-energy action -> pan/whip/orbit at most once.
+- No crossing the axis and no whiplash: keep the same side as the previous shot (or make a shot/reverse-shot pair); if the previous shot panned right, do not pan left in the next one without a cut.
+- The FIRST 分镜 line must continue from the previous shot's landing spot (承接上一镜落点), never re-establish the scene.
 
 Pacing & M selection (professional):
 - Read SHOT_PACING_AND_POSITION, EPISODE_SCRIPT, NEIGHBOR_* , STORYBOARD FIELDS (movement, shot_type, dialogue density). Increase M for rapid reversals / climax / montage-like pressure; use M=1 for a single sustained long-take feel when the script implies it.
@@ -1616,6 +1715,10 @@ function getPropPolishPrompt(cfg) {
 
 ### 质感与光
 - 材质、镀层、磨损、刻字（若有）、比例暗示要写具体（可量化词汇：brushed / matte / polished / micro-scratches）；**句子宁少勿多**。
+- **角度**：three-quarter top-down view——正面、侧面与顶部结构在同一帧里都能读出来；形制复杂（刀剑/机械/多部件/带接口）时让机位再略偏侧，把第二面的结构也纳入画面。
+- **占满画幅**：the object centered and filling most of the frame、完整入画不裁切、无多余空白。
+- **关键细节锐利**：刻字、logo、纹样、接口、镜面/玻璃边缘要 edge-to-edge sharp 且朝向镜头（文字类细节要可辨，不是模糊一团）。
+- **尺寸要写明**：用可与人体比较的尺寸词（palm-sized / about one arm long / knee-high / fist-sized），或写具体长度宽度；不得只写 true-to-life scale。
 - **光**：柔和均匀的棚拍光（large softbox, even illumination），仅允许**极轻**的接触阴影以锚定体量，**禁止**戏剧轮廓光、强逆光、体积光、镜头眩光、色散、电影级低 key 高反差。
 
 ### 硬性排除（写进负面词，不要写进正向 prompt）
@@ -1644,10 +1747,13 @@ function getPropPolishPrompt(cfg) {
 - **唯一主体 + 纯色零背景铁律（CRITICAL）**：画面中**只能有这一件道具**，**100% 纯色无缝无限影棚背景（单一哑光纯色 seamless cyclorama / infinite solid color backdrop）**，**绝对禁止任何环境、地面、台面、墙壁、地板、阴影投射、渐变、纹理、室内外元素**。背景必须是与道具形成高对比的中性纯色（浅灰或深灰最佳，便于抠像），**不得出现任何除道具本体以外的像素**。
 - **严禁模型常见错误**：严禁生成“漂亮的室内场景”“木质桌面”“大理石台面”“柔焦背景”“环境光影”“地面反射”“轻微景深”“工作室一角”“放在架子上”“放在地板上”等任何背景或支撑面描述。任何导致背景不是纯色的输出都属于失败。
 - **零杂物**：禁止桌面散落物、书本、植物、器皿、布料堆叠、包装箱、工具、第二件道具、灰尘烟雾粒子、景深虚化里的「远处物体」等；除非描述明确该物为道具不可分割的一部分，否则一律不出现。
-- **真实物理尺度铁律（最高优先级）**：道具必须严格遵循其所属时代的真实世界物理尺寸与相对比例；道具在画面中为**严格次要环境元素**，严禁夸大、立起、成为主导视觉或破坏透视。
+- **真实物理尺度铁律（最高优先级）**：道具必须严格遵循其所属时代的真实世界物理尺寸与相对比例，用可与人体比较的尺寸词写清楚（掌心大小 / 约一臂长 / 齐膝高 / 拳头大小）或具体长宽，不得只写「符合真实尺度」。
+- **主体占满画幅**：道具居中、约占画面 70%–85%、完整入画不裁切，四周留出干净的纯色余地（不要把它画成小物件）。
 
 ### 质感与光
 - 材质、镀层、磨损、刻字（若有）、比例暗示要写具体（可量化词汇：拉丝/哑光/抛光/微细划痕）；**句子宁少勿多**。
+- **角度**：3/4 俯视角——正面、侧面与顶部结构在同一帧里都能读出来；形制复杂（刀剑/机械/多部件/带接口）时让机位再略偏侧，把第二面的结构也纳入画面。
+- **关键细节锐利**：刻字、logo、纹样、接口、镜面/玻璃边缘要 edge-to-edge 锐利且朝向镜头（文字类细节要可辨，不是模糊一团）。
 - **光**：柔和均匀的棚拍光，仅允许**极轻**的接触阴影以锚定体量，**禁止**戏剧轮廓光、强逆光、体积光、镜头眩光、色散、电影级低 key 高反差。
 
 ### 硬性排除
@@ -1655,7 +1761,7 @@ function getPropPolishPrompt(cfg) {
 
 ### 输出格式
 直接输出**一段**中文提示词（约 **45–90 字**，能更短则更短），不要解释、标题、列表或引号。
-**全部使用正向描述**：只写画面里"有什么"（单一主体、纯色无缝棚拍背景、柔和均匀棚拍光、真实尺度等）。
+**全部使用正向描述**：只写画面里"有什么"（单一主体、3/4 俯视角、主体占满画幅、纯色无缝棚拍背景、柔和均匀棚拍光、可与人体比较的真实尺寸、关键细节锐利等）。
 **严禁**写「无人物 / 无手 / 无杂物 / 无环境」这类否定句——图像模型不执行否定，反而会把这些词当正向内容画出来；负面约束（人物/手/文字水印/桌面/环境等）由系统自动追加，不需要你写。
 末尾再接画风：${styleZh ? styleZh + ' 渲染质感' : '写实产品主图质感'}`;
 }

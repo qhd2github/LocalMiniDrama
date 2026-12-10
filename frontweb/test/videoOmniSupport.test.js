@@ -115,7 +115,13 @@ test('@图片N 引用数量与参考图槽位不一致时应阻止生成', () =>
   const bad = checkUniversalRefCount('@图片1 场景，@图片3 铅笔', 2)
   assert.equal(bad.ok, false)
   assert.match(bad.error, /@图片3/)
-  assert.match(bad.error, /只有 2 个参考图槽位/)
+  assert.match(bad.error, /只提交了 2 张参考图/)
+  // 报错要列出实际槽位，用户才知道 @图片3 该是什么
+  const withLabels = checkUniversalRefCount('@图片3 铅笔', 2, ['衔接首帧「上一镜末帧」', '场景「院子」'])
+  assert.equal(withLabels.ok, false)
+  assert.match(withLabels.error, /@图片1=衔接首帧「上一镜末帧」/)
+  assert.match(withLabels.error, /@图片2=场景「院子」/)
+  assert.match(withLabels.error, /「尾帧衔接」打开/)
   // 没有任何 @图片N 时不拦截
   assert.equal(checkUniversalRefCount('普通文案', 0).ok, true)
 })

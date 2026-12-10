@@ -64,10 +64,25 @@ function resolveTimeout(config, opts) {
   return DEFAULT_TIMEOUT_MS;
 }
 
+/**
+ * 鉴权凭据 → Authorization 头。
+ * ComfyUI 新版/插件（ComfyUI-Login、MSS-Login 等）常见两种：
+ * - API Token → `Bearer <token>`
+ * - 用户名密码 → `Basic base64(user:pass)`（填成 `user:pass` 即可）
+ * 两种都传：先写 Basic 再按需覆盖，避免用户纠结填哪种。
+ */
+function authHeaders(apiKey) {
+  const key = String(apiKey || '').trim();
+  if (!key) return {};
+  if (/^bearer\s+/i.test(key)) return { Authorization: key.replace(/^bearer\s+/i, 'Bearer ') };
+  if (/^basic\s+/i.test(key)) return { Authorization: key.replace(/^basic\s+/i, 'Basic ') };
+  if (key.includes(':')) return { Authorization: 'Basic ' + Buffer.from(key, 'utf8').toString('base64') };
+  return { Authorization: 'Bearer ' + key };
+}
+
 function buildHeaders(config, init, settings) {
   const headers = { ...(settings.headers && typeof settings.headers === 'object' ? settings.headers : {}) };
-  const key = config && config.api_key;
-  if (key) headers.Authorization = 'Bearer ' + key;
+  Object.assign(headers, authHeaders(config && config.api_key));
   const hasBody = init && init.body != null;
   const bodyIsString = hasBody && typeof init.body === 'string';
   if (bodyIsString && !headers['Content-Type'] && !headers['content-type']) {
@@ -235,7 +250,10 @@ function classifySubmitError(body, text) {
     for (const [nodeId, err] of Object.entries(nodeErrors)) {
       const list = err && Array.isArray(err.errors) ? err.errors : [];
       for (const item of list) {
-        const detail = (item && (item.message || item.details)) || '';
+        // ComfyUI 把「哪个输入、什么值、可选值是什么」放在 details 里，message 只是「Value not in list」
+        const msg = String((item && item.message) || '').trim();
+        const more = String((item && item.details) || '').trim();
+        const detail = (msg && more && more !== msg ? `${msg}: ${more}` : msg || more).slice(0, 400);
         messages.push(`节点 ${nodeId}${err.class_type ? `(${err.class_type})` : ''}: ${detail}`);
       }
       if (list.length === 0 && err && err.class_type) messages.push(`节点 ${nodeId}(${err.class_type}) 校验失败`);
@@ -507,7 +525,7 @@ async function downloadOutput(config, file, opts = {}) {
   if (typeof fetchImpl !== 'function') throw new ComfyUIError('当前运行环境不支持 fetch', 'invalid_config');
   const settings = parseSettings(config);
   const headers = { ...(settings.headers && typeof settings.headers === 'object' ? settings.headers : {}) };
-  if (config && config.api_key) headers.Authorization = 'Bearer ' + config.api_key;
+  Object.assign(headers, authHeaders(config && config.api_key));
   const res = await fetchImpl(url, { method: 'GET', headers });
   if (!res || !res.ok) {
     throw new ComfyUIError(`下载 ComfyUI 产物失败（HTTP ${res ? res.status : '?'}）`, 'http_error', { url });
@@ -518,6 +536,8 @@ async function downloadOutput(config, file, opts = {}) {
 }
 
 module.exports = {
+  authHeaders,
+  buildHeaders,
   getSubmitMeta,
   forgetSubmitMeta,
   ComfyUIError,

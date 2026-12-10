@@ -6,6 +6,7 @@
  * 背景：设定图存进 characters.image_url 会被分镜/视频当参考图用 →
  * 模型会复刻分格布局（实测：造型图直接抄了左侧大头特写，出半身照）。
  * 正确做法：主图 = 裁出的「正面全身格」；整张设定图另存 four_view_image_url（资料用）。
+ * 版式：三视图（正面 | 90° 侧面 | 背面），旧图可能是四格（脸特写 | 正面 | 背面 | 侧脸）。
  */
 
 const path = require('path');
@@ -27,8 +28,8 @@ async function looksLikeSheet(absPath) {
 
 /**
  * 检测设定图的竖向分割线，返回各面板的 [left, width]。
- * 设定图是「脸特写 | 正面全身 | 背面 | 侧脸」四列，中间有浅色分割线；
- * 用「逐列与右邻列差值的行中位数」找峰值即可稳定定位（实测四张图都在 0.33/0.50/0.68 附近）。
+ * 设定图是三格：正面全身 | 90° 侧面全身 | 背面全身，中间有浅色分割线；
+ * 用「逐列与右邻列差值的行中位数」找峰值即可稳定定位（实测都在 0.33/0.67 附近）。
  */
 async function detectPanels(absPath) {
   try {
@@ -75,10 +76,11 @@ async function detectPanels(absPath) {
 
 /**
  * 从设定图裁出「正面全身」那一格。
- * 优先用分割线检测（第 2 个面板 = 正面全身）；检测失败才退回固定比例。
+ * 版式：三视图（正面 | 侧面 | 背面）→ 第 1 格；旧四格（脸特写 | 正面 | 背面 | 侧脸）→ 第 2 格。
+ * 优先用分割线检测，检测失败才退回固定比例。
  * @returns {Promise<string|null>} 新文件的绝对路径；不是设定图或失败返回 null
  */
-async function cropFrontPanel(absPath, { ratioStart = 0.33, ratioWidth = 0.18 } = {}) {
+async function cropFrontPanel(absPath, { ratioStart = 0, ratioWidth = 1 / 3 } = {}) {
   if (!absPath || !fs.existsSync(absPath)) return null;
   if (!(await looksLikeSheet(absPath))) return null;
   try {
@@ -91,8 +93,8 @@ async function cropFrontPanel(absPath, { ratioStart = 0.33, ratioWidth = 0.18 } 
     const panels = await detectPanels(absPath);
     let box;
     if (panels.length >= 2) {
-      // 我们的版式：panel0=脸特写，panel1=正面全身
-      const p = panels[1];
+      // 旧四格版：panel0=脸特写，panel1=正面全身；三视图版：panel0=正面全身
+      const p = panels.length >= 4 ? panels[1] : panels[0];
       box = { left: p.left, width: p.width };
     } else {
       box = { left: Math.round(w * ratioStart), width: Math.round(w * ratioWidth) };

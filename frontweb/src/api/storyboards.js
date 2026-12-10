@@ -30,6 +30,7 @@ function postUniversalSegmentNdjsonStream(url, body, onDelta) {
     const dec = new TextDecoder()
     let buf = ''
     let finalText = ''
+    const doneMeta = {}
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
@@ -57,12 +58,18 @@ function postUniversalSegmentNdjsonStream(url, body, onDelta) {
       try {
         const obj = JSON.parse(tail)
         if (obj.type === 'error') throw new Error(obj.message || '请求失败')
-        if (obj.type === 'done') finalText = (obj.universal_segment_text && String(obj.universal_segment_text).trim()) || finalText
+        if (obj.type === 'done') {
+          finalText = (obj.universal_segment_text && String(obj.universal_segment_text).trim()) || finalText
+          if (obj.duration_extended_from != null) {
+            doneMeta.duration_extended_from = Number(obj.duration_extended_from)
+            doneMeta.duration_sec = Number(obj.duration_sec) || null
+          }
+        }
       } catch (e) {
         if (e instanceof Error && e.message && !e.message.includes('JSON')) throw e
       }
     }
-    return { universal_segment_text: finalText }
+    return { universal_segment_text: finalText, ...doneMeta }
   })
 }
 
@@ -78,6 +85,10 @@ export const storyboardsAPI = {
   },
   delete(id) {
     return request.delete(`/storyboards/${id}`)
+  },
+  /** 批量删除（按幕删除 / 清空本集） */
+  batchDelete(ids) {
+    return request.post('/storyboards/batch-delete', { ids: (ids || []).map(Number) })
   },
   generateFramePrompt(id, data) {
     return request.post(`/storyboards/${id}/frame-prompt`, data)

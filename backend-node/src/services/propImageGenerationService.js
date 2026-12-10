@@ -32,6 +32,12 @@ const PROP_VIEW_PROMPTS = [
   { key: 'top', label: '顶视', text: 'top-down view of the object, looking straight down from above' },
 ];
 
+/**
+ * 正向版式后缀（与润色提示词同一套约定）：一张道具参考图要能同时看到正/侧/顶、
+ * 占满画幅（太小细节全丢）、边缘锐利；写成正向短语，不用否定句。
+ */
+const PROP_FRAMING_SUFFIX = 'three-quarter top-down view showing the front, side and top of the object, object centered and filling most of the frame, fully in frame, edge-to-edge sharp detail';
+
 async function processPropImageGeneration(db, log, taskId, propId, opts) {
   taskService.updateTaskStatus(db, taskId, 'processing', 0, '正在生成图片...');
 
@@ -91,7 +97,8 @@ async function processPropImageGeneration(db, log, taskId, propId, opts) {
   const cleanPropPrompt = propPrompt.sanitizePropPrompt(String(prop.prompt).trim());
   // 画风去重：prompt 末尾通常已带画风，没必要再追加一次
   const needStyle = style && !propPrompt.hasStyleTokens(cleanPropPrompt);
-  const fullPrompt = needStyle ? appendPrompt(cleanPropPrompt, style) : cleanPropPrompt;
+  const framedPrompt = appendPrompt(cleanPropPrompt, PROP_FRAMING_SUFFIX);
+  const fullPrompt = needStyle ? appendPrompt(framedPrompt, style) : framedPrompt;
   // 与角色/场景一致：使用前端「图片生成模型」选择的 model；未传时用 YAML default_image_provider 兜底
   const model = (opts && opts.model) ? String(opts.model).trim() || null : null;
   const preferredProvider = !model && cfg?.ai?.default_image_provider ? cfg.ai.default_image_provider : null;
@@ -151,7 +158,8 @@ async function processPropImageGeneration(db, log, taskId, propId, opts) {
       'props',
       log,
       'prop_' + propId,
-      projectSubdir
+      projectSubdir,
+      require('../utils/comfyAuth').authHeadersForUrl(db, result.image_url)
     );
   } catch (_) {}
 

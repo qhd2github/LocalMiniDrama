@@ -833,7 +833,6 @@ async function processImageGeneration(db, log, imageGenId) {
             // 优先使用 scenes 表当前主图（image_url / local_path），只有当前字段为空才降级使用历史 quad_panel_0 面板
             // 这样“重新生成场景图”后，分镜图生成能立即取到最新图片
             let sceneRef = scene.local_path || scene.image_url;
-            let isPanel = false;
             if (!sceneRef) {
               const scenePanel = db.prepare(
                 `SELECT local_path, image_url FROM image_generations
@@ -842,12 +841,11 @@ async function processImageGeneration(db, log, imageGenId) {
               ).get(sb.scene_id);
               if (scenePanel && (scenePanel.local_path || scenePanel.image_url)) {
                 sceneRef = scenePanel.local_path || scenePanel.image_url;
-                isPanel = true;
               }
             }
             if (sceneRef && imageClient.canAddStoryboardObjectRef(refLabels, refLimits)) {
               refs.push(sceneRef);
-              refLabels.push(`Image ${refs.length}: scene background reference for "${locationName}"${isPanel ? ' (establishing wide shot from history panel)' : ' (current scene image)'} `);
+              refLabels.push(`Image ${refs.length}: environment reference only for "${locationName}" — keep the room layout, wall/door/window positions, furniture placement and light direction from this image; never copy people from it`);
             }
           }
         }
@@ -905,7 +903,7 @@ async function processImageGeneration(db, log, imageGenId) {
           for (const link of propLinks) {
             if (!imageClient.canAddStoryboardObjectRef(refLabels, refLimits)) break;
             const prop = db.prepare(
-              'SELECT name, image_url, local_path, ref_image, extra_images FROM props WHERE id = ? AND deleted_at IS NULL'
+              'SELECT name, prompt, image_url, local_path, ref_image, extra_images FROM props WHERE id = ? AND deleted_at IS NULL'
             ).get(Number(link.prop_id));
             if (!prop) continue;
             let propRef = prop.ref_image || prop.local_path || prop.image_url;
@@ -917,7 +915,9 @@ async function processImageGeneration(db, log, imageGenId) {
             }
             if (propRef && !imageClient.refListHasCanonical(refs, propRef)) {
               refs.push(propRef);
-              refLabels.push(`Image ${refs.length}: prop/object appearance reference for "${prop.name || 'prop'}"`);
+              // 用途 + 尺寸 + “不要抄图中手/背景”：道具参考图不能带手，也不能把纯色底当环境
+              const scale = require('../utils/propPrompt').extractPropScale(prop.prompt);
+              refLabels.push(`Image ${refs.length} is the prop reference only for "${prop.name || 'prop'}"${scale ? ` (${scale})` : ''}: keep its shape, color and details exactly as shown; do not take hands or background from this image`);
             }
           }
         } catch (_) {}
@@ -945,11 +945,11 @@ async function processImageGeneration(db, log, imageGenId) {
               if (!ln || !allowedLibNamesLower.has(ln)) continue;
             }
             if (coveredNames.has(lib.name)) continue;
-            // 优先使用角色库当前主图（four_view_image_url → image_url → local_path），只有当前字段为空才降级使用历史 quad_panel_1 面板
-            // 这样“重新生成角色四视图/主图”后，分镜图生成能立即取到最新图片
-            let libRef = lib.four_view_image_url || lib.local_path || lib.image_url;
+            // 优先用角色主图（定妆照/最近的正面照）→ 三视图设定图只作兜底。
+            // 反过来的话，分镜图会照着整张三视图去画，脸被压到 1/3 大小，出片后人物对不上。
+            let libRef = lib.local_path || lib.image_url || lib.four_view_image_url;
             let isPanel = false;
-            let isFourView = !!lib.four_view_image_url;
+            let isFourView = !lib.local_path && !lib.image_url && !!lib.four_view_image_url;
             if (!libRef) {
               const libPanel = db.prepare(
                 `SELECT local_path, image_url FROM image_generations
@@ -1467,7 +1467,8 @@ async function processImageGeneration(db, log, imageGenId) {
         category,
         log,
         'ig',
-        projectSubdir
+        projectSubdir,
+        require('../utils/comfyAuth').authHeadersForUrl(db, result.image_url)
       );
       if (localPath && imageSize) {
         const absImg = path.join(storagePath, localPath);

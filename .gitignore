@@ -29,3 +29,4 @@ node_modules
 ohos_hap
 证书
 exports
+backend-node/recovered/

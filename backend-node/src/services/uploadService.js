@@ -9,7 +9,7 @@ const { randomUUID } = require('crypto');
  * 用 Node.js 原生 http/https 模块下载 URL 到 Buffer。
  * 比 native fetch 在 Electron 打包环境中更可靠，支持自动跟随 301/302 重定向（最多 5 次）。
  */
-function downloadBufferViaNodeHttp(url, timeoutMs = 30000, redirectCount = 0) {
+function downloadBufferViaNodeHttp(url, timeoutMs = 30000, redirectCount = 0, extraHeaders = null) {
   return new Promise((resolve, reject) => {
     if (redirectCount > 5) return reject(new Error('Too many redirects'));
     const parsed = new URL(url);
@@ -22,6 +22,7 @@ function downloadBufferViaNodeHttp(url, timeoutMs = 30000, redirectCount = 0) {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; LocalMiniDrama/1.0)',
         'Accept': 'image/*,*/*',
+        ...(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {}),
       },
       timeout: timeoutMs,
     };
@@ -31,7 +32,7 @@ function downloadBufferViaNodeHttp(url, timeoutMs = 30000, redirectCount = 0) {
           ? res.headers.location
           : `${parsed.protocol}//${parsed.host}${res.headers.location}`;
         res.resume();
-        return resolve(downloadBufferViaNodeHttp(location, timeoutMs, redirectCount + 1));
+        return resolve(downloadBufferViaNodeHttp(location, timeoutMs, redirectCount + 1, extraHeaders));
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
         res.resume();
@@ -88,7 +89,7 @@ function uploadFile(storagePath, baseUrl, log, fileBuffer, originalName, mimeTyp
  * @param {string|null} [projectSubdir] - 如 projects/0001_20250324_剧名 或 library，与 uploadFile 一致
  * @returns {Promise<string|null>} 相对路径如 characters/xxx.png，失败返回 null
  */
-async function downloadImageToLocal(storagePath, imageUrl, category, log, prefix = '', projectSubdir = null) {
+async function downloadImageToLocal(storagePath, imageUrl, category, log, prefix = '', projectSubdir = null, extraHeaders = null) {
   if (!imageUrl || typeof imageUrl !== 'string') return null;
   const { dir: categoryPath, relPrefix } = resolveCategoryPaths(storagePath, category, projectSubdir);
   try {
@@ -110,7 +111,7 @@ async function downloadImageToLocal(storagePath, imageUrl, category, log, prefix
       let contentType = '';
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          const result = await downloadBufferViaNodeHttp(imageUrl, 30000);
+          const result = await downloadBufferViaNodeHttp(imageUrl, 30000, 0, extraHeaders);
           buffer = result.buffer;
           contentType = result.contentType;
           break;
@@ -251,6 +252,7 @@ async function uploadLocalImageToProxy(storagePath, localPathOrUrl, log, tag) {
 
 module.exports = {
   uploadFile,
+  downloadBufferViaNodeHttp,
   downloadImageToLocal,
   uploadToImageProxy,
   uploadLocalImageToProxy,

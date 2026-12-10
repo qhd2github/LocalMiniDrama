@@ -111,9 +111,8 @@ function resolveVideosDir(storagePath, projectSubdir) {
 }
 
 function authHeadersForVideoDownload(apiKey) {
-  const key = apiKey != null ? String(apiKey).trim() : '';
-  if (!key) return {};
-  return { Authorization: key.startsWith('Bearer ') ? key : `Bearer ${key}` };
+  // 与图片链路统一：Token → Bearer，用户名:密码 → Basic
+  return require('./comfyuiClient').authHeaders(apiKey);
 }
 
 function looksLikeVideoBuffer(buf) {
@@ -191,10 +190,12 @@ async function downloadVideoToLocal(storagePath, videoUrl, videoGenId, log, proj
     const name = `vg_${videoGenId}_${randomUUID().slice(0, 8)}.${ext}`;
     const filePath = path.join(dir, name);
     const apiKey = options && options.apiKey != null ? String(options.apiKey).trim() : '';
-    const headers = authHeadersForVideoDownload(apiKey);
+    // 优先用调用方算好的 headers（如 ComfyUI 按产物 host 匹配到的鉴权头）
+    const headers = (options && options.headers) || authHeadersForVideoDownload(apiKey);
+    const hasAuth = Object.keys(headers).length > 0;
     const got = await fetchVideoBytes(videoUrl, headers, log, videoGenId);
     if (!got.ok) {
-      if (apiKey) return { error: got.error || `HTTP ${got.status || '?'}`, status: got.status };
+      if (hasAuth) return { error: got.error || `HTTP ${got.status || '?'}`, status: got.status };
       return null;
     }
     fs.writeFileSync(filePath, got.buffer);
@@ -203,7 +204,7 @@ async function downloadVideoToLocal(storagePath, videoUrl, videoGenId, log, proj
     return relativePath;
   } catch (e) {
     log.warn('Download video error', { videoGenId, error: formatNetError(e) });
-    if (options && options.apiKey) return { error: formatNetError(e) };
+    if (hasAuth) return { error: formatNetError(e) };
     return null;
   }
 }
@@ -361,12 +362,14 @@ async function finalizeSuccessfulVideo(db, log, videoGenId, row, rowForAspect, v
   if (!config || !config.api_key || !config.provider) {
     config = videoClient.getDefaultVideoConfig(db, row.model) || config || null;
   }
+  // ComfyUI 产物（/view）开了鉴权后同样需要 Authorization，按产物 host 匹配实例
+  const comfyHeaders = require('../utils/comfyAuth').authHeadersForUrl(db, videoUrl);
   const requireAuthDownload = videoClient.needsAuthenticatedVideoDownload(
     config,
     row?.provider,
     videoUrl
-  );
-  if (requireAuthDownload && !(config && config.api_key)) {
+  ) || !!comfyHeaders;
+  if (requireAuthDownload && !(config && config.api_key) && !comfyHeaders) {
     const errMsg = '成片鉴权下载失败（未找到视频模型 API Key，请检查 AI 配置）';
     log.warn('cheap_seedance2 auth download missing api_key', { videoGenId, video_url: videoUrl });
     try {
@@ -378,7 +381,7 @@ async function finalizeSuccessfulVideo(db, log, videoGenId, row, rowForAspect, v
     if (row.task_id) taskService.updateTaskError(db, row.task_id, errMsg);
     return { ok: false, error: errMsg };
   }
-  const downloadOpts = requireAuthDownload ? { apiKey: config.api_key } : null;
+  const downloadOpts = requireAuthDownload ? { apiKey: config && config.api_key, headers: comfyHeaders } : null;
   try {
     const cfg = require('../config').loadConfig();
     const storagePath = resolveStoragePath(cfg);
@@ -701,14 +704,23 @@ async function processVideoGeneration(db, log, videoGenId) {
         if (!Array.isArray(reference_urls)) reference_urls = null;
       } catch (_) {}
     }
-    // 优先使用分镜自身的镜头时长（storyboard.duration），其次用 video_generations.duration
-    let effectiveDuration = row.duration || null;
-    if (row.storyboard_id) {
+    // 时长来源：请求带的 duration 优先，缺失时才用分镜自身的镜头时长（否则改短了也不生效）
+    let effectiveDuration = row.duration && Number(row.duration) > 0 ? Number(row.duration) : null;
+    if (!effectiveDuration && row.storyboard_id) {
       const sb = db.prepare('SELECT duration FROM storyboards WHERE id = ?').get(row.storyboard_id);
       if (sb && sb.duration > 0) {
         effectiveDuration = sb.duration;
         log.info('使用分镜镜头时长', { storyboard_id: row.storyboard_id, duration: effectiveDuration, video_gen_id: videoGenId });
       }
+    }
+    // H3 在 24fps 下，短于 4 秒基本做不出有效动作：直接拒绝，不要白跑一单
+    const MIN_VIDEO_SECONDS = 4;
+    if (effectiveDuration && Number(effectiveDuration) < MIN_VIDEO_SECONDS) {
+      const msg = `镜头时长 ${effectiveDuration} 秒过短：最少 ${MIN_VIDEO_SECONDS} 秒（24fps 下更短基本做不出有效动作），请改到 ${MIN_VIDEO_SECONDS} 秒以上再生成`;
+      setVideoGenFailed(db, videoGenId, msg, now);
+      if (row.task_id) taskService.updateTaskError(db, row.task_id, msg);
+      log.warn('Video generation rejected: duration too short', { videoGenId, duration: effectiveDuration });
+      return;
     }
     let aspectForVideo = row.aspect_ratio;
     if (aspectForVideo) {
@@ -736,10 +748,13 @@ async function processVideoGeneration(db, log, videoGenId) {
     const dashscopeFrames = explicitProtocol
       ? explicitProtocol === 'dashscope'
       : String(config.provider || '').trim().toLowerCase() === 'dashscope';
+    const comfyProto =
+      String(config.api_protocol || '').toLowerCase() === 'comfyui' ||
+      String(config.provider || '').toLowerCase() === 'comfyui';
+    // 全能模式 + ComfyUI：first_frame_url 只可能来自「衔接首帧（上一镜末帧）」，必须保留给首尾帧工作流，
+    // 否则 ref2va 会把它当普通参考图 → 机位重算、人物直接闪现。
+    const bridgeContinuation = comfyProto && !!(row.first_frame_url && String(row.first_frame_url).trim());
     if (row.task_id && hasOmniRefs) {
-      const comfyProto =
-        String(config.api_protocol || '').toLowerCase() === 'comfyui' ||
-        String(config.provider || '').toLowerCase() === 'comfyui';
       taskService.updateTaskStatus(
         db,
         row.task_id,
@@ -763,7 +778,23 @@ async function processVideoGeneration(db, log, videoGenId) {
       drama_id: row.drama_id,
       storyboard_id: row.storyboard_id || undefined,
       image_url: (hasOmniRefs && !dashscopeFrames) ? undefined : row.image_url,
-      first_frame_url: (hasOmniRefs && !dashscopeFrames) ? undefined : row.first_frame_url,
+      first_frame_url: (hasOmniRefs && !dashscopeFrames && !bridgeContinuation) ? undefined : row.first_frame_url,
+      bridge_continuation: bridgeContinuation,
+      // 衔接镜：把上一镜的「当前主视频」整段作为参考视频（H3 ref_video 能继承布景/道具/光线/人物）
+      reference_video_urls: bridgeContinuation ? (() => {
+        try {
+          const sb = db.prepare('SELECT episode_id, storyboard_number FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(Number(row.storyboard_id));
+          if (!sb) return null;
+          const prev = db.prepare(`SELECT video_url, local_path FROM storyboards WHERE episode_id = ? AND storyboard_number < ? AND deleted_at IS NULL ORDER BY storyboard_number DESC LIMIT 1`).get(sb.episode_id, sb.storyboard_number);
+          if (!prev) return null;
+          const p = String(prev.local_path || '').trim();
+          if (/\.(mp4|webm|mov|m4v)$/i.test(p)) return [p];
+          const u = String(prev.video_url || '').trim();
+          return /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(u) ? [u] : null;
+        } catch (_) {
+          return null;
+        }
+      })() : null,
       last_frame_url: (hasOmniRefs && !dashscopeFrames) ? undefined : row.last_frame_url,
       reference_urls,
       files_base_url: filesBaseUrl,
@@ -795,9 +826,11 @@ async function processVideoGeneration(db, log, videoGenId) {
         : (config && config.id != null ? Number(config.id) : null);
       const engineKey = (result.engine && result.engine.key) || (String(config?.api_protocol || '').toLowerCase() === 'comfyui' ? 'comfyui' : null);
       const engineRef = (result.engine && result.engine.prompt_id) || null;
+      // 衔接镜可能被自动切到别的工作流（如 U08 → U22）：把实际用的写进 model，界面/日志才对得上
+      const engineWorkflow = (result.engine && result.engine.workflow) || null;
       db.prepare(
-        'UPDATE video_generations SET status = ?, provider_task_id = ?, updated_at = ?, engine_config_id = COALESCE(?, engine_config_id), engine_key = COALESCE(?, engine_key), engine_ref = COALESCE(?, engine_ref) WHERE id = ?'
-      ).run('processing', result.task_id, now2, engineConfigId, engineKey, engineRef, videoGenId);
+        'UPDATE video_generations SET status = ?, provider_task_id = ?, updated_at = ?, engine_config_id = COALESCE(?, engine_config_id), engine_key = COALESCE(?, engine_key), engine_ref = COALESCE(?, engine_ref), model = COALESCE(?, model) WHERE id = ?'
+      ).run('processing', result.task_id, now2, engineConfigId, engineKey, engineRef, engineWorkflow, videoGenId);
       await pollProviderTaskAndFinalize(db, log, videoGenId, row, rowForAspect, result.task_id, config);
       return;
     }
@@ -875,6 +908,7 @@ function deleteById(db, log, id) {
 
 module.exports = {
   resolutionTargetPixels,
+  downloadVideoToLocal,
   list,
   getById,
   createGeneration,

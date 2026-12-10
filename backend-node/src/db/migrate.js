@@ -172,6 +172,7 @@ function ensureAllColumns(database) {
     { name: 'audio_local_path',      type: 'TEXT' },               // 对白 TTS 本地路径
     { name: 'narration_audio_local_path', type: 'TEXT' },         // 解说旁白 TTS 本地路径
     { name: 'creation_mode',     type: 'TEXT DEFAULT \'classic\'' }, // classic | universal
+    { name: 'link_tail_prev',    type: 'INTEGER DEFAULT 0' }, // 本镜首帧是否自动接上一镜视频末帧（尾帧衔接开关，按分镜）
     { name: 'universal_segment_text', type: 'TEXT' },              // 全能模式片段描述（@ 引用等）
     { name: 'h3_prompt_override',   type: 'TEXT' },                // 手工覆盖的最终 H3 提示词（优先级高于自动转换）
     { name: 'h3_prompt_cache',     type: 'TEXT' },                // JSON: 英文化后的最终 H3 提示词缓存 {hash, mode, submitted, ts}

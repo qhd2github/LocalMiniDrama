@@ -55,3 +55,26 @@ test('道具润色提示词已改为正向-only（不再强制把 no people 写�
   assert.doesNotMatch(en, /必须.*no extra objects/i);
   assert.doesNotMatch(zh, /必须.*无人物、无手/);
 });
+
+test('道具润色提示词：3/4 俯视 + 占满画幅 + 尺寸要写明', () => {
+  const zh = promptI18n.getPropPolishPrompt({ app: { language: 'zh' }, style: {} });
+  const en = promptI18n.getPropPolishPrompt({ app: { language: 'en' }, style: {} });
+  assert.match(zh, /3\/4 俯视角/);
+  assert.match(zh, /70%–85%/);
+  assert.match(zh, /尺寸词写清楚/);
+  assert.doesNotMatch(zh, /严格次要环境元素/, '道具资产图不该把道具写成次要元素');
+  assert.match(en, /three-quarter top-down view/i);
+  assert.match(en, /filling most of the frame/i);
+  assert.match(en, /palm-sized/i);
+});
+
+test('extractPropScale：把描述里的尺寸翻成可比较的短语', () => {
+  assert.equal(propPrompt.extractPropScale('钥匙长约四寸'), 'about 13 cm');
+  assert.equal(propPrompt.extractPropScale('襁褓呈约三尺见方'), 'about 100 cm');
+  assert.equal(propPrompt.extractPropScale('掌心大小的玉佩'), 'palm-sized');
+  assert.equal(propPrompt.extractPropScale('一把长度约一臂的剑'), 'about one arm long');
+  assert.equal(propPrompt.extractPropScale('齐膝高的木箱'), 'about knee-high');
+  assert.equal(propPrompt.extractPropScale('普通的铜镜'), '');
+  assert.equal(propPrompt.extractPropScale(''), '');
+  assert.equal(propPrompt.extractPropScale(null), '');
+});

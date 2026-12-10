@@ -88,18 +88,27 @@ export function extractUniversalRefIndexes(text) {
  * 校验「全能文案引用的 @图片N」与「实际参考图槽位数量」是否匹配。
  * 不一致时返回错误文案，调用方应直接中止生成（不再静默降级）。
  */
-export function checkUniversalRefCount(text, slotCount) {
+export function checkUniversalRefCount(text, slotCount, slotLabels = null) {
   const indexes = extractUniversalRefIndexes(text)
   const slots = Math.max(0, Number(slotCount) || 0)
   if (indexes.length === 0) return { ok: true, indexes, slots }
   const maxIndex = indexes[indexes.length - 1]
   if (maxIndex > slots) {
     const missing = indexes.filter((n) => n > slots).map((n) => `@图片${n}`)
+    // 列出「本次实际提交了哪几张」，用户才知道 @图片3 到底该是什么
+    const labels = Array.isArray(slotLabels) ? slotLabels.filter(Boolean) : []
+    const slotLines = labels.length
+      ? labels.map((x, i) => `@图片${i + 1}=${x}`).join('、')
+      : '（无参考图）'
     return {
       ok: false,
       indexes,
       slots,
-      error: `全能文案引用了 ${missing.join('、')}，但当前只有 ${slots} 个参考图槽位（场景 / 角色 / 道具）。请补齐对应图片，或修改全能文案后再生成。`,
+      error:
+        `全能文案引用了 ${missing.join('、')}，但本次只提交了 ${slots} 张参考图：${slotLines}。\n` +
+        '多出来的编号通常是：①「衔接首帧（上一镜视频末帧）」——要在本镜控制栏把「尾帧衔接」打开，且上一镜已经有视频；' +
+        '② 某个角色/道具图没关联或没上图；③ 参考图数量超过工作流槽位被截断。\n' +
+        '补齐对应图片，或把文案里多余的 @图片N 删掉/改成实际编号后再生成。',
     }
   }
   return { ok: true, indexes, slots }

@@ -44,6 +44,8 @@ function parseUniversalBeats(text) {
       };
       continue;
     }
+    // 音频尾（音效/配乐）只给 H3 的音频字段用，不能并进分镜正文
+    if (/^(音效|环境音|声音设计|配乐|背景音乐|音乐)\s*[:：]/.test(t)) continue;
     if (current) {
       current.text = current.text ? `${current.text}\n${t}` : t;
       continue;

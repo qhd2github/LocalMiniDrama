@@ -2025,7 +2025,8 @@ function createAndGenerateImage(db, log, opts) {
           category,
           log,
           'ig',
-          projectSubdir
+          projectSubdir,
+          require('../utils/comfyAuth').authHeadersForUrl(db, result.image_url)
         );
       } catch (_) {}
       // 落库的 image_url 优先指向本地 /static：与 imageService 路径保持一致，

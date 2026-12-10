@@ -791,7 +791,7 @@
                 </el-select>
               </div>
               <div class="scene-gen-mode" style="margin: 8px 0; font-size: 13px;">
-                <el-checkbox v-model="sceneUseQuadGrid">生成四宫格场景（默认单图）</el-checkbox>
+                <el-checkbox v-model="sceneUseQuadGrid">生成双角度场景（默认单图：一张图两个机位）</el-checkbox>
               </div>
               <div class="asset-list asset-list-two">
                 <div v-for="scene in scenes" :key="scene.id" class="asset-item asset-item-left-right">
@@ -859,7 +859,7 @@
                       </div>
                     </div>
                     <div class="asset-cover-actions">
-                      <el-tooltip :content="sceneUseQuadGrid ? '四宫格场景（正/侧/俯/仰）' : '单图场景'" placement="top">
+                      <el-tooltip :content="sceneUseQuadGrid ? '双角度场景（全景 + 第二机位）' : '单图场景'" placement="top">
                         <el-button type="primary" size="small" :loading="generatingSceneIds.has(scene.id)" @click="onGenerateSceneImage(scene, sceneUseQuadGrid)">
                           <el-icon v-if="!generatingSceneIds.has(scene.id)"><MagicStick /></el-icon>
                           AI 生成
@@ -1025,11 +1025,41 @@
               :disabled="!currentEpisodeId || storyboardGenerating || universalOmniPolishRunning"
               @click="onGenerateStoryboard"
             >
-              {{ storyboards.length > 0 ? '重新生成分镜' : 'AI 生成分镜' }}
+              {{ storyboards.length > 0 ? (storyboardBatchSize > 0 ? `生成下 ${storyboardBatchSize} 条` : '重新生成分镜') : 'AI 生成分镜' }}
             </el-button>
+            <el-dropdown trigger="click" @command="onChangeStoryboardBatchSize">
+              <el-button type="info" plain size="large">
+                生成数量：{{ storyboardBatchSize > 0 ? `每次 ${storyboardBatchSize} 条` : '全部' }}
+                <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item :command="0">一次生成全部</el-dropdown-item>
+                  <el-dropdown-item :command="5">每次生成 5 条（追加）</el-dropdown-item>
+                  <el-dropdown-item :command="10">每次生成 10 条（追加）</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <ElButton type="info" plain size="large" @click="onAddSingleStoryboard">
             添加一个分镜
             </ElButton>
+            <el-dropdown v-if="storyboards.length > 0" trigger="click" @command="onDeleteStoryboardsCommand">
+              <el-button type="danger" plain size="large" title="删除分镜（可按幕删除或清空本集）">
+                <el-icon><Delete /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-for="seg in storyboardSegments"
+                    :key="'sb-del-seg-' + seg.index"
+                    :command="'seg:' + seg.index"
+                  >
+                    删除第 {{ seg.index + 1 }} 幕（{{ seg.count }} 条）{{ seg.title ? '：' + seg.title : '' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="all" :divided="storyboardSegments.length > 0">清空本集全部分镜</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
           <template v-if="storyboards.length > 0">
             <div class="sb-batch-right">
@@ -1141,14 +1171,49 @@
             <span class="sb-ctrl-title">{{ sb.title || '未命名分镜' }}</span>
             <el-tag v-if="sb.movement" size="small" effect="plain" type="info" class="sb-movement-tag">{{ getMovementLabel(sb.movement) }}</el-tag>
             <el-button size="small" plain class="sb-ctrl-btn sb-ctrl-config-btn" @click="onOpenVideoParamsDialog(sb)">⚙ 分镜配置</el-button>
+            <span class="sb-switch-item sb-ctrl-switch" title="开启后：生成本镜视频前，自动抽取上一镜视频的最后一帧，作为本镜起始参考图">
+              <el-switch
+                :model-value="sbLinkTailPrevValue(sb)"
+                size="small"
+                @update:model-value="(v) => onToggleSbLinkTailPrev(sb, v)"
+              />
+              <span class="sb-switch-label">尾帧衔接</span>
+              <el-tooltip
+                v-if="getSbBridgeFrameUrl(sb)"
+                content="衔接首帧（上一镜视频末帧）· 点击预览"
+                placement="top"
+              >
+                <img
+                  :src="getSbBridgeFrameUrl(sb)"
+                  class="sb-bridge-thumb"
+                  alt="衔接首帧"
+                  @click="openImagePreview(getSbBridgeFrameUrl(sb), getSbBridgeImageRow(sb))"
+                />
+              </el-tooltip>
+              <el-tooltip
+                v-if="getPrevStoryboard(sb.id)"
+                content="重抽衔接首帧（按上一镜视频当前的最后一帧）"
+                placement="top"
+              >
+                <el-button
+                  text
+                  size="small"
+                  class="sb-bridge-relink"
+                  :loading="relinkingBridgeIds.has(sb.id)"
+                  @click="onRelinkSbBridgeFrame(sb)"
+                >
+                  <el-icon><Refresh /></el-icon>
+                </el-button>
+              </el-tooltip>
+            </span>
             <el-button
               size="small"
               plain
               class="sb-ctrl-btn sb-ctrl-mode-btn"
-              :title="isSbUniversalMode(sb.id) ? '切换为经典分镜（中间显示参考图）' : '切换为全能模式（中间为片段描述，经典字段保留）'"
+              :title="isSbUniversalMode(sb.id) ? '当前：全能模式。点击切到经典分镜（中间显示参考图）' : '当前：经典分镜。点击切到全能模式（中间为片段描述，经典字段保留）'"
               @click="onToggleSbUniversalMode(sb)"
             >
-              {{ isSbUniversalMode(sb.id) ? '经典分镜' : '全能模式' }}
+              {{ isSbUniversalMode(sb.id) ? '切到经典分镜' : '切到全能模式' }}
             </el-button>
             <el-button size="small" plain class="sb-ctrl-btn" title="在本镜头前增加一个分镜" @click="onInsertStoryboardBefore(sb)">＋ 新增</el-button>
             <el-button
@@ -1684,20 +1749,6 @@
                   >
                     生成分镜视频
                   </el-button>
-                  <el-tooltip
-                    v-if="isSbUniversalMode(sb.id)"
-                    content="按幕拆分：每个子分镜单独出片（上一幕尾帧接下一幕首帧），最后拼成一条。多幕一条容易在转场处崩，拆分更稳"
-                    placement="top"
-                  >
-                    <el-button
-                      size="small"
-                      :loading="isSbVideoGenerating(sb.id)"
-                      :disabled="!sbCanSubmitVideo(sb) || isSbVideoGenerating(sb.id)"
-                      @click="onGenerateSbSegmentedVideo(sb)"
-                    >
-                      按幕拆分
-                    </el-button>
-                  </el-tooltip>
                 </template>
               </div>
               <!-- 视频历史条：有多条历史时显示，点击可切换 -->
@@ -1718,9 +1769,6 @@
               </div>
               <div v-if="getSbVideo(sb.id)" class="sb-video-actions">
                 <el-button size="small" :loading="isSbVideoGenerating(sb.id)" :disabled="!sbCanSubmitVideo(sb) || isSbVideoGenerating(sb.id)" @click="onGenerateSbVideo(sb)">重新生成</el-button>
-                <el-tooltip v-if="getNextStoryboard(sb.id)" content="提取本视频尾帧，设为下一个分镜的首帧" placement="top">
-                  <el-button size="small" :loading="linkingTailFrameIds.has(sb.id)" @click="onLinkTailFrameToNext(sb)">尾帧衔接</el-button>
-                </el-tooltip>
                 <el-tooltip v-if="sb.dialogue" content="对白配音（TTS）" placement="top">
                   <el-button size="small" :loading="ttsSbIds.has(sb.id)" @click="onTtsSbDialogue(sb)">
                     对白配音
@@ -2167,7 +2215,7 @@
           <el-input v-model="editSceneForm.time" placeholder="如：白天、傍晚" />
         </el-form-item>
         <el-form-item label="场景描述">
-          <el-input v-model="editSceneForm.prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="场景的简要描述，供 AI 生成四视图时参考" />
+          <el-input v-model="editSceneForm.prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="场景的简要描述，供 AI 生成场景参考图时参考" />
         </el-form-item>
         <el-form-item v-if="editSceneForm.id">
           <template #label>
@@ -2175,32 +2223,32 @@
           </template>
           <div style="width:100%">
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-              <span style="font-size:12px;color:#909399">单图场景的完整图片提示词（不含四宫格布局），生图时直接使用；可手动修改</span>
+              <span style="font-size:12px;color:#909399">单图场景的完整图片提示词（不含双角度布局），生图时直接使用；可手动修改</span>
               <el-button size="small" :loading="editScenePromptGenerating" @click="doGenerateSceneSinglePrompt">重新生成提示词</el-button>
             </div>
             <el-input
               v-model="editSceneForm.polished_prompt_single"
               type="textarea"
               :autosize="{ minRows: 5, maxRows: 16 }"
-              placeholder="单图场景提示词，点击场景列表的「AI 生成」按钮（不勾选四宫格）后会自动生成"
+              placeholder="单图场景提示词，点击场景列表的「AI 生成」按钮（不勾选双角度）后会自动生成"
               style="font-size:12px"
             />
           </div>
         </el-form-item>
         <el-form-item v-if="editSceneForm.id">
           <template #label>
-            <span style="font-size:12px;line-height:1.4;white-space:normal;word-break:break-all;display:inline-block;width:90px">四视图提示词</span>
+            <span style="font-size:12px;line-height:1.4;white-space:normal;word-break:break-all;display:inline-block;width:90px">双角度提示词</span>
           </template>
           <div style="width:100%">
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-              <span style="font-size:12px;color:#909399">AI 生成的完整四视图图片提示词，生图时直接使用；可手动修改</span>
+              <span style="font-size:12px;color:#909399">AI 生成的完整双角度图片提示词（全景 + 第二机位），生图时直接使用；可手动修改</span>
               <el-button size="small" :loading="editScenePromptGenerating" @click="doGenerateScenePrompt">重新生成提示词</el-button>
             </div>
             <el-input
               v-model="editSceneForm.polished_prompt"
               type="textarea"
               :autosize="{ minRows: 5, maxRows: 16 }"
-              :placeholder="editScenePromptGenerating ? 'AI 正在生成四视图提示词，请稍候…' : '点击「重新生成提示词」由 AI 自动生成，或直接在此输入'"
+              :placeholder="editScenePromptGenerating ? 'AI 正在生成双角度提示词，请稍候…' : '点击「重新生成提示词」由 AI 自动生成，或直接在此输入'"
               :disabled="editScenePromptGenerating"
               style="font-size:12px"
             />
@@ -2587,7 +2635,7 @@
             <el-radio-button value="classic">经典分镜</el-radio-button>
             <el-radio-button value="universal">全能模式</el-radio-button>
           </el-radio-group>
-          <div class="vp-mode-hint">全能模式：中间为片段描述；生视频时使用 <strong>AI 配置里当前启用的视频</strong>（接口规范 <code>kling_omni</code> / <code>volcengine_omni</code>，或「低价 Seedance2」，或勾选「确认支持全能模式」）并合并场景/角色/道具等参考图（不含经典分镜主图）。经典字段保留，可随时切回。</div>
+          <div class="vp-mode-hint">切换后立即保存（不用点「保存」）；全能模式：中间为片段描述；生视频时使用 <strong>AI 配置里当前启用的视频</strong>（接口规范 <code>kling_omni</code> / <code>volcengine_omni</code>，或「低价 Seedance2」，或勾选「确认支持全能模式」）并合并场景/角色/道具等参考图（不含经典分镜主图）。经典字段保留，可随时切回。</div>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
@@ -2625,31 +2673,29 @@
           </el-col>
           <el-col :span="6">
             <el-form-item label="运镜">
-              <el-select v-model="sbMovement[videoParamsTarget.id]" placeholder="运镜（推荐动态）" style="width:100%" clearable filterable>
-                <el-option-group label="基础运镜">
-                  <el-option label="固定（少用）" value="static" />
-                  <el-option label="推镜" value="push" />
-                  <el-option label="拉镜" value="pull" />
-                  <el-option label="横摇（左/右）" value="pan" />
-                  <el-option label="纵摇（上/下）" value="tilt" />
-                  <el-option label="跟镜/跟踪" value="tracking" />
-                  <el-option label="升镜（吊臂上升）" value="crane_up" />
-                  <el-option label="降镜（吊臂下降）" value="crane_dn" />
-                  <el-option label="环绕/轨道" value="orbit" />
-                  <el-option label="手持/晃动" value="handheld" />
+              <el-select v-model="sbMovement[videoParamsTarget.id]" placeholder="运镜（按画面内容选）" style="width:100%" clearable filterable>
+                <el-option-group label="基础运镜（按画面内容选，一镜一条链）">
+                  <el-option label="定镜 static（对白/表情/特写）" value="static" />
+                  <el-option label="缓推 push（压迫感/注意力收拢）" value="push" />
+                  <el-option label="缓拉 pull（揭示环境/情绪回落）" value="pull" />
+                  <el-option label="横摇/横移 pan（单向扫视）" value="pan" />
+                  <el-option label="纵摇 tilt（上下揭示）" value="tilt" />
+                  <el-option label="跟拍 tracking（人物画内位移）" value="tracking" />
+                  <el-option label="升镜 crane_up（空间规模/释放）" value="crane_up" />
+                  <el-option label="降镜 crane_dn（压迫/沉重）" value="crane_dn" />
+                  <el-option label="环绕 orbit（仅关键转折用一次）" value="orbit" />
                 </el-option-group>
-                <el-option-group label="进阶运镜">
-                  <el-option label="变焦（zoom in/out）" value="zoom" />
-                  <el-option label="旋转/滚镜（roll）" value="roll" />
-                  <el-option label="甩镜/急摇" value="whip_pan" />
-                  <el-option label="螺旋上升/下降" value="spiral" />
-                </el-option-group>
-                <el-option-group label="电影化组合镜头">
-                  <el-option label="希区柯克镜头（推+变焦）" value="hitchcock_zoom" />
-                  <el-option label="子弹时间（环绕+升格）" value="bullet_time" />
-                  <el-option label="荷兰角+运镜" value="dutch_angle_move" />
-                  <el-option label="推轨复合（dolly+track）" value="dolly_track" />
-                  <el-option label="升格环绕（slow-mo orbit）" value="slowmo_orbit" />
+                <el-option-group label="进阶（不推荐，5 秒短剧慎用：易让画面一直在转）">
+                  <el-option label="手持/晃动 handheld" value="handheld" />
+                  <el-option label="变焦 zoom" value="zoom" />
+                  <el-option label="旋转/滚镜 roll" value="roll" />
+                  <el-option label="甩镜/急摇 whip_pan" value="whip_pan" />
+                  <el-option label="螺旋 spiral" value="spiral" />
+                  <el-option label="希区柯克 hitchcock_zoom" value="hitchcock_zoom" />
+                  <el-option label="子弹时间 bullet_time" value="bullet_time" />
+                  <el-option label="荷兰角+运镜 dutch_angle_move" value="dutch_angle_move" />
+                  <el-option label="推轨复合 dolly_track" value="dolly_track" />
+                  <el-option label="升格环绕 slowmo_orbit" value="slowmo_orbit" />
                 </el-option-group>
               </el-select>
             </el-form-item>
@@ -3136,6 +3182,21 @@ const dramaId = computed(() => store.dramaId)
 const characters = computed(() => store.characters)
 const scenes = computed(() => store.scenes)
 const props = computed(() => store.props)
+/** 按幕（segment_index）分组，用于「删除分镜」下拉 */
+const storyboardSegments = computed(() => {
+  const map = new Map()
+  for (const sb of storyboards.value || []) {
+    const idx = Number(sb.segment_index ?? 0)
+    const cur = map.get(idx)
+    if (cur) {
+      cur.count += 1
+      if (!cur.title && sb.segment_title) cur.title = String(sb.segment_title)
+    } else {
+      map.set(idx, { index: idx, count: 1, title: sb.segment_title ? String(sb.segment_title) : '' })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.index - b.index)
+})
 const storyboards = computed(() => store.storyboards)
 const currentEpisode = computed(() => store.currentEpisode)
 const currentEpisodeId = computed(() => store.currentEpisode?.id ?? null)
@@ -3584,13 +3645,64 @@ const batchVideoProgress = ref({ current: 0, total: 0, failed: 0 })
 const batchVideoErrors = ref([])
 // P0-1: 连贯帧模式
 const videoFrameContiguity = ref(false)
+/** 全能模式：生成前自动取上一镜视频末帧，作为本镜「衔接首帧」参考图（失败/无上一镜视频则跳过） */
+/** 每镜「尾帧衔接」开关（存 storyboards.link_tail_prev）：开启则生成前自动取上一镜末帧当本镜首帧 */
+const sbLinkTailPrev = ref({})
+function sbLinkTailPrevValue(sb) {
+  const v = sbLinkTailPrev.value[sb?.id]
+  if (v != null) return Number(v) === 1
+  return Number(sb?.link_tail_prev) === 1
+}
+/** 手动重抽衔接首帧（上一镜视频末帧）：旧图是「末尾前 1 秒」版、或上一镜重生成过视频时用 */
+const relinkingBridgeIds = reactive(new Set())
+async function onRelinkSbBridgeFrame(sb) {
+  if (!sb?.id || relinkingBridgeIds.has(sb.id)) return
+  const prevSb = getPrevStoryboard(sb.id)
+  if (!prevSb?.id) {
+    ElMessage.warning('已是第一个分镜，没有上一镜可取尾帧')
+    return
+  }
+  if (!getSbVideo(prevSb.id)) {
+    ElMessage.warning('上一镜还没有视频，无法抽末帧')
+    return
+  }
+  relinkingBridgeIds.add(sb.id)
+  try {
+    const res = await storyboardsAPI.linkTailFrame(prevSb.id, { drama_id: dramaId.value })
+    if (res?.new_first_frame_image_id != null) {
+      sb.first_frame_image_id = res.new_first_frame_image_id
+      if (res.image_url) sb.image_url = res.image_url
+      if (res.local_path) sb.local_path = res.local_path
+      await loadSingleStoryboardMedia(sb.id)
+      ElMessage.success('已重抽衔接首帧（上一镜视频的末帧）')
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '重抽失败')
+  } finally {
+    relinkingBridgeIds.delete(sb.id)
+  }
+}
+
+async function onToggleSbLinkTailPrev(sb, val) {
+  if (!sb?.id) return
+  const next = val ? 1 : 0
+  sbLinkTailPrev.value = { ...sbLinkTailPrev.value, [sb.id]: next }
+  try {
+    await storyboardsAPI.update(sb.id, { link_tail_prev: next })
+    sb.link_tail_prev = next
+    // 打开时立刻抽一次（已抽过也覆盖：保证与「上一镜视频真正的末帧」一致）
+    if (next === 1) await autoLinkPrevTailFrameForSb(sb, { force: true })
+  } catch (e) {
+    sbLinkTailPrev.value = { ...sbLinkTailPrev.value, [sb.id]: next ? 0 : 1 }
+    ElMessage.error(e.message || '保存尾帧衔接开关失败')
+  }
+}
 // P0-3: 分镜超分辨率 loading set
 const upscalingSbIds = reactive(new Set())
 // P2-4: TTS 状态
 const ttsSbIds = reactive(new Set())
 const ttsSbNarrationIds = reactive(new Set())
 // 尾帧衔接 loading 状态
-const linkingTailFrameIds = reactive(new Set())
 // “上镜尾帧”（将上一分镜尾帧图片直接设为当前首帧）loading 状态
 const usingPrevTailAsFirstIds = reactive(new Set())
 /** 对白 TTS 路径缓存（与 storyboards.audio_local_path 一致） */
@@ -3637,6 +3749,8 @@ const videoDuration = ref(null) // 视频总长度
 const storyboardIncludeNarration = ref(false)
 /** 分镜生成是否使用全能模式（universal_segment_text，对接 Seedance / 可灵 Omni） */
 const storyboardUniversalOmni = ref(false)
+/** 每次生成的分镜条数（0=全部）；>0 时只追加接下来的 N 条，不删已有分镜 */
+const storyboardBatchSize = ref(0)
 const storyboardUseFirstLastFrame = ref(false)
 const exportingStoryboardSheet = ref(false)
 /** 生成尾帧时是否注入首帧作站位/构图参考（默认开启） */
@@ -4106,6 +4220,19 @@ function getSbVideo(storyboardId) {
     const found = all.find((v) => v.id === selectedId)
     if (found) return found
   }
+  // 与「合成整集」保持一致：storyboard.video_url/local_path 才是当前主视频，
+  // 不能只按生成时间取最新那条，否则界面播放的和合成用的会是两条不同视频（同一时间点画面不同）。
+  const sb = (store.storyboards || []).find((x) => Number(x.id) === Number(storyboardId))
+  const sbPath = String(sb?.local_path || '').trim()
+  const sbUrl = String(sb?.video_url || '').trim()
+  const matched = sbPath || sbUrl
+    ? all.find((v) => {
+      const lp = String(v.local_path || '').trim()
+      const vu = String(v.video_url || '').trim()
+      return (lp && sbPath && lp === sbPath) || (vu && sbUrl && (vu === sbUrl || vu.endsWith(sbUrl)))
+    })
+    : null
+  if (matched) return matched
   return all[0]
 }
 /** 取下一个分镜（按 storyboard_number 顺序） */
@@ -4907,6 +5034,7 @@ function syncStoryboardStateFromEpisode(ep) {
   const nextDof = {}
   const nextLayoutDescription = {}
   const nextCreationMode = {}
+  const nextLinkTailPrev = {}
   const nextUniversalSegment = {}
   for (const sb of boards) {
     nextScene[sb.id] = sb.scene_id ?? null
@@ -4932,6 +5060,7 @@ function syncStoryboardStateFromEpisode(ep) {
     nextCharIds[sb.id] = charList.map((c) => (typeof c === 'object' && c != null ? Number(c.id) : Number(c))).filter((n) => Number.isFinite(n))
     nextPropIds[sb.id] = Array.isArray(sb.prop_ids) ? sb.prop_ids : []
     nextCreationMode[sb.id] = sb.creation_mode === 'universal' ? 'universal' : 'classic'
+    nextLinkTailPrev[sb.id] = Number(sb.link_tail_prev) === 1 ? 1 : 0
     nextUniversalSegment[sb.id] = (sb.universal_segment_text ?? '').toString()
   }
   sbCharacterIds.value = nextCharIds
@@ -4956,6 +5085,7 @@ function syncStoryboardStateFromEpisode(ep) {
   sbDof.value = nextDof
   sbLayoutDescription.value = nextLayoutDescription
   sbCreationMode.value = nextCreationMode
+  sbLinkTailPrev.value = nextLinkTailPrev
   sbUniversalSegmentText.value = nextUniversalSegment
 }
 
@@ -4997,6 +5127,7 @@ async function loadDrama() {
     projectAspectRatio.value = (d.metadata && d.metadata.aspect_ratio) ? d.metadata.aspect_ratio : '16:9'
     videoClipDuration.value = (d.metadata && d.metadata.video_clip_duration) ? Number(d.metadata.video_clip_duration) : 5
     storyboardIncludeNarration.value = !!(d.metadata && d.metadata.storyboard_include_narration)
+    storyboardBatchSize.value = Number(d.metadata && d.metadata.storyboard_batch_size) || 0
     storyboardUniversalOmni.value = !!(d.metadata && d.metadata.storyboard_universal_omni)
     storyboardUseFirstLastFrame.value = !!(d.metadata && d.metadata.storyboard_use_first_last_frame)
     lastFrameUseFirstLayoutLock.value = d.metadata?.last_frame_use_first_layout_lock !== false
@@ -5582,6 +5713,7 @@ async function saveProjectSettings(includeGenerationStyle = false) {
     aspect_ratio: projectAspectRatio.value || '16:9',
     video_clip_duration: videoClipDuration.value || 5,
     storyboard_include_narration: !!storyboardIncludeNarration.value,
+    storyboard_batch_size: Number(storyboardBatchSize.value) || 0,
     storyboard_universal_omni: !!storyboardUniversalOmni.value,
     storyboard_use_first_last_frame: !!storyboardUseFirstLastFrame.value,
     last_frame_use_first_layout_lock: !!lastFrameUseFirstLayoutLock.value,
@@ -6391,28 +6523,33 @@ function isSbUniversalMode(sbId) {
   return sbCreationMode.value[sbId] === 'universal'
 }
 
-function setSbCreationModeId(sbId, mode) {
+/**
+ * 切换单镜创作模式（classic | universal）并**立即存库**。
+ * 按钮和「分镜配置」弹窗里的单选都走这里：以前弹窗只改本地状态、关弹窗会回滚，
+ * 看起来就像“切了没用/切反了”。
+ */
+async function setSbCreationModeId(sbId, mode) {
   if (sbId == null) return
-  const m = mode === 'universal' ? 'universal' : 'classic'
-  sbCreationMode.value = { ...sbCreationMode.value, [sbId]: m }
+  const cur = isSbUniversalMode(sbId) ? 'universal' : 'classic'
+  const next = mode === 'universal' ? 'universal' : 'classic'
+  if (next === cur) return
+  sbCreationMode.value = { ...sbCreationMode.value, [sbId]: next }
+  try {
+    await storyboardsAPI.update(sbId, { creation_mode: next })
+    const list = store.currentEpisode?.storyboards
+    if (Array.isArray(list)) {
+      const row = list.find((x) => Number(x.id) === Number(sbId))
+      if (row) row.creation_mode = next
+    }
+  } catch (e) {
+    sbCreationMode.value = { ...sbCreationMode.value, [sbId]: cur }
+    ElMessage.error(e.message || '切换模式失败')
+  }
 }
 
 async function onToggleSbUniversalMode(sb) {
   if (!sb?.id) return
-  const cur = isSbUniversalMode(sb.id) ? 'universal' : 'classic'
-  const next = cur === 'universal' ? 'classic' : 'universal'
-  sbCreationMode.value = { ...sbCreationMode.value, [sb.id]: next }
-  try {
-    await storyboardsAPI.update(sb.id, { creation_mode: next })
-    const list = store.currentEpisode?.storyboards
-    if (Array.isArray(list)) {
-      const row = list.find((x) => Number(x.id) === Number(sb.id))
-      if (row) row.creation_mode = next
-    }
-  } catch (e) {
-    sbCreationMode.value = { ...sbCreationMode.value, [sb.id]: cur }
-    ElMessage.error(e.message || '保存失败')
-  }
+  await setSbCreationModeId(sb.id, isSbUniversalMode(sb.id) ? 'classic' : 'universal')
 }
 
 async function onSaveUniversalSegmentField(sb) {
@@ -6674,6 +6811,10 @@ async function onGenerateUniversalSegmentPrompt(sb, opts = {}) {
       const row = list.find((x) => Number(x.id) === Number(sb.id))
       if (row) row.universal_segment_text = text
     }
+    // 文案超时长 → 不再自动改时长，只在文案偏长时提示用户
+    if (data?.duration_suggest_sec && Number(data.duration_suggest_sec) > Number(data.duration_sec || 0)) {
+      ElMessage.warning(`本镜时长 ${data.duration_sec}s，但文案内容约需 ${data.duration_suggest_sec}s：建议加时长或删减动作，否则入场动作会被压缩`)
+    }
     ElMessage.success(force ? '已强制生成全能片段提示词（无图模式）' : '已根据分镜生成全能片段提示词')
   } catch (e) {
     ElMessage.error(e.message || '生成失败，请检查文本模型配置')
@@ -6748,7 +6889,11 @@ async function polishUniversalSegmentsAfterGeneration(opts = {}) {
 
   const rawList = store.currentEpisode?.storyboards || []
   const list = rawList.slice().sort((a, b) => (Number(a.storyboard_number) || 0) - (Number(b.storyboard_number) || 0))
-  const targets = list.filter((sb) => sb?.id && isSbUniversalMode(sb.id) && sbUniversalSegmentTrimmed(sb))
+  const onlyIds = opts.onlyIds instanceof Set ? opts.onlyIds : null
+  const targets = list.filter((sb) => sb?.id
+    && isSbUniversalMode(sb.id)
+    && sbUniversalSegmentTrimmed(sb)
+    && (!onlyIds || onlyIds.has(Number(sb.id))))
 
   if (!targets.length) return { polished: 0, skipped: true }
 
@@ -6852,10 +6997,23 @@ function buildSbVideoPromptForApi(sb, { preferClassicPrompt = false } = {}) {
 }
 
 /** 全能模式：与 collectSbOmniReferenceAbsoluteUrls 同序的参考槽位（用于 @ 选择器缩略图） */
+/** 槽位类型的中文名（用于报错文案） */
+function slotKindLabel(kind) {
+  if (kind === 'bridge') return '衔接首帧'
+  if (kind === 'scene') return '场景'
+  if (kind === 'prop') return '道具'
+  return '角色'
+}
+
 function getSbUniversalOmniRefSlots(sb) {
   if (!sb?.id) return []
   const out = []
   let idx = 1
+  // 衔接首帧排最前（与 collectSbOmniReferenceAbsoluteUrls / 后端 IMAGE_SLOT_MAP 同序）
+  const bridgeUrl = getSbBridgeFrameUrl(sb)
+  if (bridgeUrl) {
+    out.push({ index: idx++, kind: 'bridge', name: '衔接首帧（上一镜末帧）', thumbUrl: bridgeUrl })
+  }
   const scene = getSbSelectedScene(sb.id)
   if (scene && hasAssetImage(scene)) {
     out.push({
@@ -6882,6 +7040,17 @@ function getSbUniversalOmniRefSlots(sb) {
         kind: 'prop',
         name: (p.name || '物品').toString(),
         thumbUrl: assetImageUrl(p),
+      })
+    }
+  }
+  // 角色额外参考图（定妆照/表情图）追加在最后，保持已有 @图片N 编号不变
+  for (const c of getSbSelectedCharacters(sb.id)) {
+    for (const p of parseExtraImages(c).slice(0, 2)) {
+      out.push({
+        index: idx++,
+        kind: 'character',
+        name: `${(c.name || '角色').toString()}·参考`,
+        thumbUrl: localPathToUrl(p),
       })
     }
   }
@@ -6919,7 +7088,38 @@ function collectSbOmniReferenceAbsoluteUrls(sb) {
   for (const p of getSbSelectedProps(sb.id)) {
     if (hasAssetImage(p)) pushAbs(assetImageUrl(p))
   }
+  // 角色额外参考图（定妆照/表情图）：追加在所有主图之后，不改变已有 @图片N 编号；
+  // 与后端 resolveH3RefContext 同序（超出槽位从尾部截断，不会错位）
+  for (const c of getSbSelectedCharacters(sb.id)) {
+    for (const p of parseExtraImages(c).slice(0, 2)) pushAbs(localPathToUrl(p))
+  }
+  // 衔接首帧（上一镜视频末帧）排最前：与后端 IMAGE_SLOT_MAP 同序（@图片1=衔接首帧），
+  // ref2va 里 Picture 1 权重最高，也不怕参考图超额被截断。
+  const bridge = getSbBridgeFrameUrl(sb)
+  // 必须转成绝对 URL：后端 readImageBuffer 只认 http(s) 或 storage 相对路径，/static/... 会读不到
+  if (bridge) {
+    const abs = toAbsoluteImageUrl(bridge)
+    if (abs) urls.unshift(abs)
+  }
   return urls.slice(0, 10)
+}
+
+/** 衔接首帧的图片记录（image_generations 行），供预览弹窗显示模型/时间 */
+function getSbBridgeImageRow(sb) {
+  if (!sb?.id || sb.first_frame_image_id == null) return null
+  return resolveSbImageById(sb.id, sb.first_frame_image_id) || null
+}
+
+/** 本镜的「衔接首帧」（上一镜末帧）图片 URL；没有衔接过则返回 '' */
+function getSbBridgeFrameUrl(sb) {
+  if (!sb?.id || sb.first_frame_image_id == null) return ''
+  const row = resolveSbImageById(sb.id, sb.first_frame_image_id)
+  if (row && (row.image_url || row.local_path)) return assetImageUrl(row)
+  // 兜底也要带 /static/ 前缀：裸 local_path 会变成 http://host/media/xxx（缺 /static/）
+  // → 后端读不到文件、退回 fetch 拿到 index.html 当图片上传 → ComfyUI 报 cannot identify image file
+  if (sb.image_url) return imageUrl(sb.image_url)
+  const lp = String(sb.local_path || '').trim()
+  return lp ? '/static/' + lp.replace(/^\//, '') : ''
 }
 
 /** 非 Seedance2 全能降级：仅场景参考图（若有） */
@@ -7233,50 +7433,6 @@ async function onRegenerateLayoutDescription(sb) {
   }
 }
 
-async function onGenerateSbSegmentedVideo(sb) {
-  if (!dramaId.value || !sb?.id || !sbCanSubmitVideo(sb)) return
-  const omniRefs = collectSbOmniReferenceAbsoluteUrls(sb)
-  if (!omniRefs.length) {
-    ElMessage.warning('按幕拆分需要参考图（场景/角色/道具），请先补齐')
-    return
-  }
-  generatingSbVideoIds.add(sb.id)
-  const meta = buildSbGenMeta(sb, GEN_RESOURCE.SB_VIDEO, '分镜视频（按幕拆分）')
-  genStore.markRunning(meta)
-  sbVideoErrors.value[sb.id] = ''
-  try {
-    const res = await videosAPI.segmented(sb.id, {
-      model: resolveSelectedModel(storyboardVideoModel.value),
-      resolution: storyboardVideoResolution.value,
-      aspect_ratio: projectAspectRatio.value || '16:9',
-      reference_image_urls: omniRefs,
-      first_frame_url: omniRefs[0] || undefined,
-    })
-    const taskId = res?.task_id
-    const beats = res?.beats || []
-    if (!taskId) {
-      ElMessage.error(res?.error || '提交失败')
-      return
-    }
-    ElMessage.success(`已提交按幕拆分（${beats.length} 幕），生成完成后自动拼接`)
-    const pollRes = await pollTask(taskId, () => loadSingleStoryboardMedia(sb.id), meta)
-    if (pollRes?.status === 'failed') {
-      sbVideoErrors.value[sb.id] = pollRes.error || '按幕拆分生成失败'
-    } else if (pollRes?.status === 'completed') {
-      sbVideoErrors.value[sb.id] = ''
-      ElMessage.success('按幕拆分视频已拼接完成')
-    }
-  } catch (e) {
-    const msg = e?.response?.data?.error?.message || e.message || '提交失败'
-    sbVideoErrors.value[sb.id] = msg
-    ElMessage.error(msg)
-  } finally {
-    generatingSbVideoIds.delete(sb.id)
-    genStore.markDone(meta)
-    await loadSingleStoryboardMedia(sb.id)
-  }
-}
-
 async function onGenerateSbVideo(sb) {
   if (!dramaId.value || !sb?.id || !sbCanSubmitVideo(sb)) return
   const universal = isSbUniversalMode(sb.id)
@@ -7297,6 +7453,14 @@ async function onGenerateSbVideo(sb) {
       universalOmniApi = false
     }
   }
+  // 全能模式：先把上一镜的视频末帧接成本镜首帧，再把这张图追加进参考图，画面才接得上
+  if (universal && sbLinkTailPrevValue(sb)) {
+    await autoLinkPrevTailFrameForSb(sb)
+  }
+  // 衔接首帧：单独作为 first_frame_url 传（ref2va 工作流没有首帧语义，后端会自动换到首尾帧工作流），
+  // 同时从参考图里去掉这张，避免同一张图既当首帧又当参考。
+  const bridgeFrameUrl = universalOmniApi ? getSbBridgeFrameUrl(sb) : ''
+  // 衔接帧既作为参考图（ref2va 唯一能用它的方式），也作为 first_frame_url（仅首尾帧工作流会用到）
   const omniRefs = universalOmniApi ? collectSbOmniReferenceAbsoluteUrls(sb) : []
   const sceneOnlyRefs = universal && !universalOmniApi ? collectSbSceneOnlyReferenceAbsoluteUrls(sb) : []
   const hasClassicFrame = !!getSbFirstFrameUrl(sb)
@@ -7369,7 +7533,8 @@ async function onGenerateSbVideo(sb) {
     if (universal) {
       const check = checkUniversalRefCount(
         buildSbVideoPromptForApi(sb, { preferClassicPrompt }),
-        (referenceUrls || []).length
+        (referenceUrls || []).length,
+        getSbUniversalOmniRefSlots(sb).map((x) => `${slotKindLabel(x.kind)}「${x.name}」`)
       )
       if (!check.ok) {
         ElMessageBox.alert(check.error, '参考图数量不匹配', { type: 'warning' }).catch(() => {})
@@ -7383,7 +7548,10 @@ async function onGenerateSbVideo(sb) {
       model: resolveSelectedModel(storyboardVideoModel.value),
       resolution: storyboardVideoResolution.value,
       image_url: universalOmniApi ? undefined : ((vFirst || absoluteUrl) || undefined),
-      first_frame_url: universalOmniApi ? undefined : (vFirst || absoluteUrl || undefined),
+      first_frame_url: universalOmniApi
+        ? ((bridgeFrameUrl ? toAbsoluteImageUrl(bridgeFrameUrl) : undefined) || undefined)
+        : (vFirst || absoluteUrl || undefined),
+      bridge_continuation: !!(universalOmniApi && bridgeFrameUrl),
       last_frame_url: universalOmniApi ? undefined : vLast,
       reference_image_urls: referenceUrls,
       style: getSelectedStyle(),
@@ -7447,44 +7615,34 @@ async function onResumeSbVideoPoll(sb) {
   }
 }
 
-/** 尾帧衔接：提取当前视频最后一帧，设为下一个分镜的首帧 */
-async function onLinkTailFrameToNext(sb) {
-  if (!dramaId.value || !sb?.id) return
-  const nextSb = getNextStoryboard(sb.id)
-  if (!nextSb) {
-    ElMessage.warning('已是最后一个分镜，没有下一个分镜可衔接')
-    return
+/**
+ * 全能模式生成前自动衔接：上一镜有已完成视频、本镜还没衔接过首帧时，
+ * 抽上一镜末帧建档并写进本镜 first_frame_image_id（失败只记日志，不打断生成）。
+ */
+async function autoLinkPrevTailFrameForSb(sb, opts = {}) {
+  if (!sb?.id || !sbLinkTailPrevValue(sb)) return
+  // 覆盖规则：
+  // - force=true（手动点开关/↻）强制重抽；
+  // - 已有首帧是「尾帧衔接」抽出来的 → 允许刷新（上一镜视频重生成后旧快照就过期了）；
+  // - 已有首帧是手动选的图 → 不覆盖。
+  if (!opts.force && sb.first_frame_image_id != null) {
+    const cur = getSbBridgeImageRow(sb)
+    const isTailFrame = !!cur && /尾帧衔接/.test(String(cur.prompt || ''))
+    if (!isTailFrame) return
   }
-  const video = getSbVideo(sb.id)
-  if (!video) {
-    ElMessage.warning('当前分镜没有视频')
-    return
-  }
+  const prevSb = getPrevStoryboard(sb.id)
+  if (!prevSb?.id) return
+  if (!getSbVideo(prevSb.id)) return
   try {
-    await ElMessageBox.confirm(
-      `确定将 #${sb.storyboard_number ?? sb.id} 视频的尾帧设为 #${nextSb.storyboard_number ?? nextSb.id} 的首帧？\n原首帧将自动进入历史。`,
-      '尾帧衔接',
-      { confirmButtonText: '确认执行', cancelButtonText: '取消', type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  linkingTailFrameIds.add(sb.id)
-  try {
-    const data = await storyboardsAPI.linkTailFrame(sb.id, { drama_id: dramaId.value })
-    if (data?.error) {
-      throw new Error(data.error)
+    const res = await storyboardsAPI.linkTailFrame(prevSb.id, { drama_id: dramaId.value })
+    if (res?.new_first_frame_image_id != null) {
+      sb.first_frame_image_id = res.new_first_frame_image_id
+      if (res.image_url) sb.image_url = res.image_url
+      if (res.local_path) sb.local_path = res.local_path
+      loadSingleStoryboardMedia(sb.id).catch(() => {})
     }
-    ElMessage.success(`已将尾帧设为 #${nextSb.storyboard_number ?? nextSb.id} 的首帧`)
-    // 刷新两个分镜的媒体
-    await Promise.all([
-      loadSingleStoryboardMedia(sb.id),
-      loadSingleStoryboardMedia(nextSb.id)
-    ])
   } catch (e) {
-    ElMessage.error(e.message || '尾帧衔接失败')
-  } finally {
-    linkingTailFrameIds.delete(sb.id)
+    console.warn('[全能] 自动衔接上一镜末帧失败，继续生成', e?.message || e)
   }
 }
 
@@ -7564,7 +7722,10 @@ async function onGenerateStoryboard() {
   genStore.markRunning(meta)
   // 生成期间每 2 秒刷新该集分镜列表，让已解析的分镜逐步出现（切集后仍更新原集缓存）
   const refreshTimer = setInterval(() => refreshStoryboardsForEpisode(epId), 2000)
+  let pollRes = null
   try {
+    const batchSize = Number(storyboardBatchSize.value) || 0
+    const beforeIds = new Set((store.currentEpisode?.storyboards || []).map((x) => Number(x.id)).filter(Boolean))
     const res = await dramaAPI.generateStoryboard(epId, {
       model: undefined,
       style: getSelectedStyle(),
@@ -7573,22 +7734,42 @@ async function onGenerateStoryboard() {
       aspect_ratio: projectAspectRatio.value || '16:9',
       include_narration: !!storyboardIncludeNarration.value,
       universal_omni_storyboard: !!storyboardUniversalOmni.value,
+      // 分批追加：只生成接下来的 N 条，不删已有分镜
+      batch_size: batchSize > 0 ? batchSize : undefined,
     })
     const taskId = res?.task_id ?? (typeof res === 'string' ? res : null)
     if (taskId) {
-      const pollRes = await pollTask(taskId, () => loadDrama(), meta)
+      pollRes = await pollTask(taskId, () => loadDrama(), meta)
       // failed / timeout：pollTask 内已展示对应提示，直接返回，不显示「完成」
       if (pollRes?.status !== 'completed') return
       if (pollRes?.result?.truncated) {
         sbTruncatedWarning.value = true
         sbTruncatedDismissed.value = false
       }
+      if (pollRes?.result?.batch_empty) {
+        await loadDrama()
+        ElMessage.info('剧本内容已全部覆盖，没有新的分镜可生成')
+        return
+      }
     }
     await loadDrama()
     // 生成完成后静默补全空缺的摄影参数（只填未填字段，不覆盖 AI 已填的）
     storyboardsAPI.batchInferParams(epId, false).catch(() => {})
-    const polishRes = await polishUniversalSegmentsAfterGeneration({})
+    // 分批追加时只润色本批新增的分镜，已生成的不重复烧 token
+    const newIds = batchSize > 0
+      ? new Set((store.currentEpisode?.storyboards || []).map((x) => Number(x.id)).filter((id) => id && !beforeIds.has(id)))
+      : null
+    const polishRes = await polishUniversalSegmentsAfterGeneration(newIds ? { onlyIds: newIds } : {})
     const polishedN = polishRes?.polished ?? 0
+    if (pollRes?.result?.batch_compressed) {
+      ElMessage.warning('本批分镜疑似压缩了剧情（几条镜头就跨了多幕）。建议用「删除分镜」删掉本批后重新生成，或改用更大的每批条数。')
+    }
+    const batchAdded = Number(pollRes?.result?.batch_appended) || 0
+    if (batchSize > 0 && batchAdded > 0) {
+      const total = (store.currentEpisode?.storyboards || []).length
+      ElMessage.success(`已追加 ${batchAdded} 条分镜（本集共 ${total} 条），可继续生成下 ${batchSize} 条`)
+      return
+    }
     ElMessage.success(
       storyboardUniversalOmni.value
         ? polishedN > 0
@@ -7645,6 +7826,43 @@ async function onDeleteSingleStoryboard(id){
     if (e !== 'cancel') {
       ElMessage.error(e.message || '删除失败')
     }
+  }
+}
+
+/** 生成数量选项（0=全部）：只影响「AI 生成分镜」是否分批追加 */
+async function onChangeStoryboardBatchSize(v) {
+  storyboardBatchSize.value = Number(v) || 0
+  await saveProjectSettings(false)
+}
+
+/** 删除分镜：'seg:<segment_index>' 按幕删除；'all' 清空本集全部 */
+async function onDeleteStoryboardsCommand(cmd) {
+  const all = storyboards.value || []
+  let targets = all
+  let label = `本集全部 ${all.length} 条分镜`
+  const m = String(cmd || '').match(/^seg:(-?\d+)$/)
+  if (m) {
+    const idx = Number(m[1])
+    targets = all.filter((x) => Number(x.segment_index ?? 0) === idx)
+    const title = (targets.find((x) => x.segment_title)?.segment_title || '').toString().trim()
+    label = `第 ${idx + 1} 幕${title ? `「${title}」` : ''}的 ${targets.length} 条分镜`
+  }
+  if (!targets.length) return
+  try {
+    await ElMessageBox.confirm(`确定删除${label}吗？此操作不可恢复。`, '删除分镜', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  try {
+    const res = await storyboardsAPI.batchDelete(targets.map((x) => x.id))
+    ElMessage.success(`已删除 ${res?.deleted ?? targets.length} 条分镜`)
+    await loadDrama()
+  } catch (e) {
+    ElMessage.error(e.message || '删除失败')
   }
 }
 
@@ -7776,6 +7994,8 @@ async function startBatchVideoGeneration() {
         if (batchVideoStopping.value) break
         const sb = todo[videoQueueIdx++]
         const universal = isSbUniversalMode(sb.id)
+        // 批量/流水线：先把上一镜末帧接成本镜首帧，画面才接得上
+        if (universal && sbLinkTailPrevValue(sb)) await autoLinkPrevTailFrameForSb(sb)
         const omniRefs = universal ? collectSbOmniReferenceAbsoluteUrls(sb) : []
         if (!universal && !getSbFirstFrameUrl(sb)) {
           videoDoneCount++
@@ -7826,7 +8046,11 @@ async function startBatchVideoGeneration() {
           }
           // 全能文案引用的 @图片N 必须与参考图数量一致，否则跳过该分镜（不提交）
           if (universal) {
-            const check = checkUniversalRefCount(buildSbVideoPromptForApi(sb), (refUrls || []).length)
+            const check = checkUniversalRefCount(
+              buildSbVideoPromptForApi(sb),
+              (refUrls || []).length,
+              getSbUniversalOmniRefSlots(sb).map((x) => `${slotKindLabel(x.kind)}「${x.name}」`)
+            )
             if (!check.ok) {
               batchVideoErrors.value.push(`#${sb.storyboard_number ?? sb.id}: ${check.error}`)
               batchVideoProgress.value = { ...batchVideoProgress.value, failed: batchVideoProgress.value.failed + 1 }
@@ -7842,7 +8066,7 @@ async function startBatchVideoGeneration() {
       resolution: storyboardVideoResolution.value,
             image_url: vFirst || undefined,
             first_frame_url: vFirst,
-            last_frame_url: vLast,
+                        last_frame_url: vLast,
             reference_image_urls: refUrls,
             style: getSelectedStyle(),
             aspect_ratio: projectAspectRatio.value || '16:9',
@@ -8541,6 +8765,8 @@ async function runOneClickPipeline(textOnly = false) {
           const stepName = '分镜视频 #' + (sb.storyboard_number ?? sb.id)
           const ok = await pipelineWithRetry(stepName, async () => {
             const universal = isSbUniversalMode(sb.id)
+            // 批量/流水线：先把上一镜末帧接成本镜首帧，画面才接得上
+            if (universal && sbLinkTailPrevValue(sb)) await autoLinkPrevTailFrameForSb(sb)
             const omniRefs = universal ? collectSbOmniReferenceAbsoluteUrls(sb) : []
             const firstFrameUrl = await getMainImageUrlForVideo(sb)
             const absoluteUrl = universal ? (omniRefs[0] || '') : toAbsoluteImageUrl(firstFrameUrl)
@@ -8559,7 +8785,7 @@ async function runOneClickPipeline(textOnly = false) {
       resolution: storyboardVideoResolution.value,
               image_url: vFirst || undefined,
               first_frame_url: vFirst,
-              last_frame_url: vLast,
+                          last_frame_url: vLast,
               reference_image_urls: refUrls,
               style,
               aspect_ratio: projectAspectRatio.value || '16:9',
@@ -8884,6 +9110,8 @@ async function runRepairPipeline() {
           const stepName = '分镜视频 #' + (sb.storyboard_number ?? sb.id)
           const ok = await pipelineWithRetry(stepName, async () => {
             const universal = isSbUniversalMode(sb.id)
+            // 批量/流水线：先把上一镜末帧接成本镜首帧，画面才接得上
+            if (universal && sbLinkTailPrevValue(sb)) await autoLinkPrevTailFrameForSb(sb)
             const omniRefs = universal ? collectSbOmniReferenceAbsoluteUrls(sb) : []
             const firstFrameUrl = await getMainImageUrlForVideo(sb)
             const absoluteUrl = universal ? (omniRefs[0] || '') : toAbsoluteImageUrl(firstFrameUrl)
@@ -8902,7 +9130,7 @@ async function runRepairPipeline() {
       resolution: storyboardVideoResolution.value,
               image_url: vFirst || undefined,
               first_frame_url: vFirst,
-              last_frame_url: vLast,
+                          last_frame_url: vLast,
               reference_image_urls: refUrls,
               aspect_ratio: projectAspectRatio.value || '16:9',
               duration: getSbVideoDurationForApi(sb),
@@ -9959,12 +10187,51 @@ html.light .section-title { color: #1e1b4b; }
   color: var(--el-color-warning);
 }
 /* 批量生成分镜图/视频 */
+.sb-bridge-thumb {
+  width: 34px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--el-border-color);
+  cursor: zoom-in;
+}
+.sb-bridge-thumb:hover { border-color: var(--el-color-primary); }
+.sb-bridge-relink {
+  padding: 0 2px;
+  height: auto;
+  color: var(--el-text-color-secondary);
+}
+.sb-bridge-relink:hover { color: var(--el-color-primary); }
+.sb-ctrl-switch {
+  margin-left: 2px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.sb-switch-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.sb-switch-label { line-height: 1.4; }
 .sb-batch-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+}
+/* 左侧「生成 / 生成数量 / 添加一个分镜 / 删除分镜」靠 gap 控制间距，
+   否则中间夹了 el-dropdown 后 Element 的 .el-button + .el-button 不再生效 */
+.sb-batch-actions .flex {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sb-batch-actions .flex .el-button + .el-button {
+  margin-left: 0;
 }
 .sb-batch-right {
   display: flex;
@@ -10563,6 +10830,13 @@ html.light .empty-tip {
   flex: 1;
   letter-spacing: -0.01em;
 }
+.segment-delete-btn {
+  padding: 0 2px;
+  color: #52525b;
+  height: auto;
+}
+.segment-delete-btn:hover { color: #f87171; }
+html.light .segment-delete-btn { color: #a1a1aa; }
 .segment-shot-range {
   font-size: 11px;
   color: #52525b;

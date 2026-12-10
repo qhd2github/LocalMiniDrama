@@ -212,6 +212,33 @@ function getSceneById(db, id) {
 }
 
 /**
+ * 旧版四宫格版式（没锁陈设方位 → 道具在各格之间错位）→ 生成时换成新版版式。
+ * 只改内存里的提示词，不动用户库里存的原文（他可能手改过）。
+ */
+/** 旧版（2×2 四宫格）版式块：带标题行的完整段 */
+const SCENE_LAYOUT_BLOCK_RE = /Scene environment reference sheet — image only, no text reply\.[\s\S]*?Follow ART STYLE[^\n]*?if present\./;
+/** 用户手改过、把标题行删掉的旧版式块 */
+const SCENE_LAYOUT_BODY_RE = /ONE image: 2×2 grid\.[\s\S]*?Follow ART STYLE[^\n]*?if present\./;
+/** 旧四格分区：第2格焦点 / 第3格细节特写在双角度版式里没有对应格 */
+const LEGACY_SCENE_SECTION_RE = /【第[23]格[^】]*】[\s\S]*?(?=\n\s*【|\n\s*---|\s*$)/g;
+const LEGACY_SCENE_MARK_RE = /ONE image: 2×2 grid\.|【第[23]格-(主体焦点区域|环境特征细节)】|【第4格-[^】]*】/;
+
+function upgradeLegacySceneLayout(imagePrompt) {
+  const text = String(imagePrompt || '');
+  if (!LEGACY_SCENE_MARK_RE.test(text)) return text;
+  const withNewLayout = text.replace(SCENE_LAYOUT_BLOCK_RE, () => promptI18n.getSceneGenerateImagePrompt());
+  const upgraded = withNewLayout === text
+    ? text.replace(SCENE_LAYOUT_BODY_RE, () => promptI18n.getSceneGenerateImagePrompt())
+    : withNewLayout;
+  return upgraded
+    .replace(LEGACY_SCENE_SECTION_RE, '')
+    .replace(/【第4格[^】]*】/g, '【第2格-第二机位】')
+    .replace(/四格统一/g, '两格统一')
+    .replace(/\(all 4 panels\)/g, '(both panels)')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+/**
  * 将文字AI的四视图描述 + 布局指令 + 风格 合并为完整的图片AI提示词
  * 与角色的 buildFourViewImagePrompt 对应（画风置顶 + 尾部重申）
  */
@@ -221,9 +248,9 @@ function buildSceneFourViewImagePrompt(fourViewDescription, styleEn, styleZh) {
   const en = (styleEn || '').trim();
 
   const styleLines = [];
-  if (zh) styleLines.push(`【画风·最高优先级】四格统一：${zh}`);
-  if (en && en !== zh) styleLines.push(`MANDATORY ART STYLE (all 4 panels): ${en}.`);
-  else if (en && !zh) styleLines.push(`MANDATORY ART STYLE (all 4 panels): ${en}.`);
+  if (zh) styleLines.push(`【画风·最高优先级】两格统一：${zh}`);
+  if (en && en !== zh) styleLines.push(`MANDATORY ART STYLE (both panels): ${en}.`);
+  else if (en && !zh) styleLines.push(`MANDATORY ART STYLE (both panels): ${en}.`);
   const styleHeader = styleLines.length ? `${styleLines.join('\n')}\n\n` : '';
 
   const tailParts = [];
@@ -431,6 +458,7 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
     log.info('[场景四视图] Step1 完成，开始Step2生图', { scene_id: sceneId });
   }
 
+  imagePrompt = upgradeLegacySceneLayout(imagePrompt);
   imagePrompt = await ensurePromptLanguageForModel(db, log, modelName, imagePrompt);
 
   const imageGen = imageClient.createAndGenerateImage(db, log, {
@@ -573,6 +601,8 @@ module.exports = {
   listByDramaId,
   getSceneById,
   generateSceneFourViewImage,
+  upgradeLegacySceneLayout,
+  buildSceneFourViewImagePrompt,
   generateSceneSingleImage,
   generateScenePromptOnly,
   generateSceneSinglePromptOnly,

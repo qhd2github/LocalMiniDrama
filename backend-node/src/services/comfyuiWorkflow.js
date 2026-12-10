@@ -33,13 +33,14 @@ const BINDING_FIELDS = {
   first_frame: '首帧图',
   last_frame: '尾帧图',
   reference_images: '参考图（可多张，按顺序）',
+  reference_videos: '参考视频（可多段，按顺序，H3 的 ref_video_N）',
   image: '输入图',
   mask: '遮罩图',
   local_prompts: '多镜头提示词',
   global_prompt: '全局提示词',
 };
 
-const ARRAY_FIELDS = new Set(['reference_images']);
+const ARRAY_FIELDS = new Set(['reference_images', 'reference_videos']);
 
 /** 数值型字段：注入前转 Number，非法值直接忽略 */
 const NUMERIC_FIELDS = new Set([
@@ -604,6 +605,10 @@ const MIME_BY_EXT = {
   '.webp': 'image/webp',
   '.bmp': 'image/bmp',
   '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
 };
 
 function guessMimeFromName(name) {
@@ -631,16 +636,30 @@ async function readImageBuffer(ref, opts = {}) {
   if (/^https?:\/\//i.test(s)) {
     if (/localhost|127\.0\.0\.1/i.test(s)) {
       rel = s.split('/static/')[1] || null;
+      // 兼容少了 /static/ 的地址（历史数据/写错的 URL）：把路径当 storage 相对路径再试一次
+      if (!rel) {
+        try {
+          const u = new URL(s);
+          rel = decodeURIComponent(u.pathname || '').replace(/^\/+/, '') || null;
+        } catch (_) {
+          rel = null;
+        }
+      }
     }
   } else {
     rel = s.replace(/^\/+/, '');
   }
   if (rel && storageRoot) {
-    const abs = path.join(storageRoot, rel);
-    try {
-      if (fs.existsSync(abs)) return fs.readFileSync(abs);
-    } catch (_) {
-      /* fallthrough */
+    // 兼容前端直接给的 /static/xxx 或 /xxx：静态前缀不属于 storage 目录
+    const candidates = [rel];
+    if (/^static[\\/]/i.test(rel)) candidates.push(rel.replace(/^static[\\/]+/i, ''));
+    for (const c of candidates) {
+      try {
+        const abs = path.join(storageRoot, c);
+        if (fs.existsSync(abs)) return fs.readFileSync(abs);
+      } catch (_) {
+        /* fallthrough */
+      }
     }
   }
   if (/^https?:\/\//i.test(s)) {
@@ -649,7 +668,12 @@ async function readImageBuffer(ref, opts = {}) {
     try {
       const res = await f(s);
       if (!res || !res.ok) return null;
-      return Buffer.from(await res.arrayBuffer());
+      const buf = Buffer.from(await res.arrayBuffer());
+      // 地址写错时服务器会回 index.html（200），当成图片上传后 ComfyUI 报
+      // "cannot identify image file"；这里直接判失败，让上层打可定位的告警。
+      const head = buf.slice(0, 64).toString('utf8').trim().toLowerCase();
+      if (head.startsWith('<!doctype') || head.startsWith('<html')) return null;
+      return buf;
     } catch (_) {
       return null;
     }

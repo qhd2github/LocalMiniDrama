@@ -92,15 +92,20 @@ function toPromptFragment(h, v, s) {
 /**
  * 中文关键字 → 枚举值映射（宽松匹配）
  */
+/**
+ * 横向上机位侧别：只认「写出了左/右/前/后」的说法。
+ * 顺序很重要：先匹配「前左/前右」，再「左/右」，最后才「背面」，避免「右侧面」被裸「侧面」抢成 left。
+ */
 const ZH_H_MAP = [
-  { keys: ['背后', '背面', '从背', 'back'],                          val: 'back' },
   { keys: ['前左', '左前', 'front-left', 'front_left'],              val: 'front_left' },
   { keys: ['前右', '右前', 'front-right', 'front_right'],            val: 'front_right' },
-  { keys: ['左侧', '正侧', '侧面', 'side', 'left'],                  val: 'left' },
-  { keys: ['右侧', 'right'],                                          val: 'right' },
   { keys: ['后左', '左后', 'back-left', 'back_left'],                val: 'back_left' },
   { keys: ['后右', '右后', 'back-right', 'back_right'],              val: 'back_right' },
-  { keys: ['正面', '前方', '面向', 'front'],                         val: 'front' },
+  { keys: ['左侧', '左边', '左面', 'left'],                            val: 'left' },
+  { keys: ['右侧', '右边', '右面', 'right'],                           val: 'right' },
+  // 英文 back 太宽（会命中 background）→ 只认明确写法；裸「侧面」不再判左右
+  { keys: ['背后', '背面', '从背', 'from behind', 'back view', 'back-view'], val: 'back' },
+  { keys: ['正面', '前方', '面向', 'front'],                           val: 'front' },
 ];
 
 const ZH_V_MAP = [

@@ -131,12 +131,69 @@ async function resolveVideoToLocalPath(videoUrl, baseUrl, storageRoot, tempDir, 
  * - transcode：重编码兜底。AI 分镜片段常出现编码/分辨率/采样率不一致，
  *   流拷贝 concat 会直接失败，整集退化成只有首段（issue #21 / #14）。
  */
-function buildConcatArgs(listFile, outputPath, transcode = false) {
+/**
+ * 探测片段是否「流拷贝安全」：分辨率、SAR、帧率必须一致。
+ * 不一致时（例如混入 854x480 的老片段、或带非方形像素的片段），`-c copy` 拼出来的文件
+ * 会在播放器里把某一段上下压扁/拉伸——这就是「接缝后画面被挤压」的常见原因。
+ * @returns {{ compatible: boolean, reason: string, width?: number, height?: number, fps?: number }}
+ */
+function probeClipsCompatible(localPaths, log) {
+  const { spawnSync } = require('child_process');
+  const ffprobeBin = getFfprobePath();
+  if (!ffprobeBin) return { compatible: true, reason: 'no ffprobe' };
+  let first = null;
+  for (const p of localPaths) {
+    const r = spawnSync(ffprobeBin, [
+      '-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'stream=width,height,sample_aspect_ratio,avg_frame_rate',
+      '-of', 'default=nw=1', p,
+    ], { encoding: 'utf8' });
+    if (r.status !== 0) return { compatible: false, reason: `probe failed: ${path.basename(p)}` };
+    const info = {};
+    for (const line of String(r.stdout || '').split(/\r?\n/)) {
+      const i = line.indexOf('=');
+      if (i > 0) info[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    const fpsNum = String(info.avg_frame_rate || '');
+    const [fn, fd] = fpsNum.split('/').map(Number);
+    const fps = fn && fd ? Math.round((fn / fd) * 100) / 100 : 24;
+    const cur = {
+      w: Number(info.width) || 0,
+      h: Number(info.height) || 0,
+      sar: info.sample_aspect_ratio && info.sample_aspect_ratio !== 'N/A' ? info.sample_aspect_ratio : '1:1',
+      fps,
+    };
+    if (!first) { first = cur; continue; }
+    if (cur.w !== first.w || cur.h !== first.h) {
+      return { compatible: false, reason: `resolution ${cur.w}x${cur.h} != ${first.w}x${first.h}`, width: first.w, height: first.h, fps: first.fps };
+    }
+    if (cur.sar !== first.sar) {
+      return { compatible: false, reason: `SAR ${cur.sar} != ${first.sar}`, width: first.w, height: first.h, fps: first.fps };
+    }
+    if (cur.fps !== first.fps) {
+      return { compatible: false, reason: `fps ${cur.fps} != ${first.fps}`, width: first.w, height: first.h, fps: first.fps };
+    }
+  }
+  return { compatible: true, reason: 'ok', width: first?.w, height: first?.h, fps: first?.fps };
+}
+
+function buildConcatArgs(listFile, outputPath, transcode = false, norm = null) {
   if (!transcode) {
     return ['-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', '-y', outputPath];
   }
+  // 重编码时统一画幅/像素比/帧率：各段尺寸或 SAR 不一致时，播放器会把某段压扁
+  const W = Math.max(2, Math.round(Number(norm?.width) || 1280) & ~1);
+  const H = Math.max(2, Math.round(Number(norm?.height) || 720) & ~1);
+  const FPS = Number(norm?.fps) > 0 ? Number(norm.fps) : 24;
+  const vf = [
+    `scale=${W}:${H}:force_original_aspect_ratio=decrease`,
+    `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2`,
+    'setsar=1',
+    `fps=${FPS}`,
+  ].join(',');
   return [
     '-f', 'concat', '-safe', '0', '-i', listFile,
+    '-vf', vf,
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-ar', '44100', '-ac', '2',
     '-movflags', '+faststart',
@@ -144,10 +201,10 @@ function buildConcatArgs(listFile, outputPath, transcode = false) {
   ];
 }
 
-function runFfmpegConcatOnce(listFile, outputPath, transcode, log) {
+function runFfmpegConcatOnce(listFile, outputPath, transcode, log, norm) {
   const ffmpegBin = getFfmpegPath();
   const { spawnSync } = require('child_process');
-  const result = spawnSync(ffmpegBin, buildConcatArgs(listFile, outputPath, transcode), {
+  const result = spawnSync(ffmpegBin, buildConcatArgs(listFile, outputPath, transcode, norm), {
     encoding: 'utf8',
     maxBuffer: 4 * 1024 * 1024,
   });
@@ -174,11 +231,22 @@ function runFfmpegConcat(localPaths, outputPath, log) {
       return `file '${normalized.replace(/'/g, "'\\''")}'`;
     });
     fs.writeFileSync(listFile, lines.join('\n'), 'utf8');
-    if (runFfmpegConcatOnce(listFile, outputPath, false, log)) return true;
+    // 先探测：片段尺寸/SAR/帧率不一致时不能流拷贝（拼出来的文件会让某段被压扁/拉伸）
+    const probe = probeClipsCompatible(localPaths, log);
+    const norm = { width: probe.width, height: probe.height, fps: probe.fps };
+    if (!probe.compatible) {
+      log.warn('Video merge: clips differ, forcing re-encode with normalization', {
+        reason: probe.reason,
+        target: `${probe.width || 1280}x${probe.height || 720}@${probe.fps || 24}`,
+        clip_count: localPaths.length,
+      });
+      return runFfmpegConcatOnce(listFile, outputPath, true, log, norm);
+    }
+    if (runFfmpegConcatOnce(listFile, outputPath, false, log, norm)) return true;
     log.warn('Video merge: stream copy concat failed, retrying with re-encode', {
       clip_count: localPaths.length,
     });
-    return runFfmpegConcatOnce(listFile, outputPath, true, log);
+    return runFfmpegConcatOnce(listFile, outputPath, true, log, norm);
   } finally {
     try { if (fs.existsSync(listFile)) fs.unlinkSync(listFile); } catch (_) {}
   }
@@ -318,5 +386,6 @@ module.exports = {
   deleteById,
   processVideoMerge,
   buildConcatArgs,
+  probeClipsCompatible,
   runFfmpegConcat,
 };

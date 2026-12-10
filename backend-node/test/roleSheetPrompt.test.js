@@ -16,14 +16,16 @@ describe('角色参考表提示词（2026-11-28 优化）', () => {
     assert.doesNotMatch(layout, /Industrial character reference sheet/i, '旧版营销式开头应移除');
   });
 
-  it('版式指令精简（≤ 800 字符），且保留关键版式信息', () => {
+  it('版式指令精简（≤ 800 字符），且保留三视图关键信息', () => {
     const layout = promptI18n.getRoleGenerateImagePrompt();
     assert.ok(layout.length <= 800, `layout length ${layout.length}`);
-    assert.match(layout, /face hero close-up/i);
+    assert.match(layout, /three-view/i);
     assert.match(layout, /front full-body/i);
+    assert.match(layout, /side full-body/i);
     assert.match(layout, /back full-body/i);
-    assert.match(layout, /profile face close-up/i);
     assert.match(layout, /white background/i);
+    assert.doesNotMatch(layout, /face hero close-up/i, '三视图不应再要求脸特写格');
+    assert.doesNotMatch(layout, /costume and fabric detail/i, '三视图不应再要求服装细节格');
   });
 
   it('画风只出现一次，不再有 Reiterate 重复块', () => {
@@ -79,12 +81,22 @@ describe('角色参考表提示词（2026-11-28 优化）', () => {
     assert.match(prompt, /RAW photo/);
   });
 
+  it('旧版分区（脸特写 / 侧脸特写 / 服装细节）被清洗掉，不再变成额外格子', () => {
+    const legacyDesc = '【FACE HERO CLOSE-UP｜左竖栏】\n白皙皮肤\n【FRONT VIEW】\n黑色大衣\n【SIDE PROFILE CLOSE-UP】\n侧脸轮廓\n【COSTUME / SUIT DETAIL VIEW】\n袖口刺绣\n【BACK VIEW】\n后背开杨';
+    const clean = lib.sanitizeFourViewDescription(legacyDesc);
+    assert.doesNotMatch(clean, /FACE HERO/);
+    assert.doesNotMatch(clean, /SIDE PROFILE/);
+    assert.doesNotMatch(clean, /COSTUME/);
+    assert.match(clean, /FRONT VIEW/);
+    assert.match(clean, /BACK VIEW/);
+  });
+
   it('清洗润色结果：丢掉中文标题栏与空分区占位', () => {
-    const desc = '【标题栏】\n林薇\n\n【FACE HERO CLOSE-UP】\n白皙皮肤，上扬眉\n\n【SIGNATURE PROP / EQUIPMENT DETAIL｜可选】\n无原文依据，不设此项';
+    const desc = '【标题栏】\n林薇\n\n【FRONT VIEW】\n白皙皮肤，上扬眉\n\n【BACK VIEW】\n无原文依据，不设此项';
     const clean = lib.sanitizeFourViewDescription(desc);
     assert.doesNotMatch(clean, /林薇/);
     assert.doesNotMatch(clean, /无原文依据/);
-    assert.match(clean, /FACE HERO CLOSE-UP/);
+    assert.match(clean, /FRONT VIEW/);
   });
 
   it('质量词去重忽略连字符差异（ultra-detailed vs ultra detailed）', () => {
@@ -134,12 +146,34 @@ describe('polished_prompt 只存分区内容，画风/版式生成时再拼', ()
   it('分区内容 → 组装出含画风与版式的整段', () => {
     const out = lib.composeFourViewPrompt('【FACE HERO CLOSE-UP】\n圆脸', 'photorealistic, sharp focus', '');
     assert.match(out, /^Art style: photorealistic/);
-    assert.match(out, /Character reference sheet on one single canvas/);
+    assert.match(out, /Character three-view turnaround sheet on one single canvas/);
     assert.match(out, /FACE HERO CLOSE-UP/);
   });
 
-  it('旧版整段原样返回（不二次包裹）', () => {
-    const legacy = 'Art style: old style.\n\n【FACE】x';
-    assert.equal(lib.composeFourViewPrompt(legacy, 'new style', ''), legacy);
+  it('旧版整段：剔掉旧版式后按当前三视图版式重拼（不用手动重新生成提示词）', () => {
+    const legacy = [
+      'Art style: old style.',
+      '',
+      'Character reference sheet on one single canvas, thin light-gray dividers, solid white background.',
+      'Left third: face hero close-up.',
+      'Right two thirds: front full-body view, back full-body view, 90-degree profile face close-up, costume and fabric detail close-up.',
+      'Same character, same outfit, same proportions and lighting across all panels; the profile close-up complements the front face (same identity and age).',
+      '',
+      '【FRONT VIEW】正面全身：男性，深灰西装',
+      '',
+      'Male character only: masculine build and facial features.',
+      '',
+      'photoreal skin texture, sharp focus',
+      '',
+      'Reiterate: Art style: old style.',
+    ].join('\n');
+    const out = lib.composeFourViewPrompt(legacy, 'new style, sharp focus', '');
+    assert.match(out, /^Art style: new style, sharp focus/);
+    assert.match(out, /Character three-view turnaround sheet on one single canvas/);
+    assert.doesNotMatch(out, /face hero close-up/i, '旧版式段落应被剔除');
+    assert.doesNotMatch(out, /old style/i, '旧画风与重申尾应被剔除');
+    assert.match(out, /【FRONT VIEW】正面全身：男性，深灰西装/, '分区内容保留');
+    assert.equal((out.match(/Male character only/gi) || []).length, 1, '性别行不重复');
+    assert.equal(lib.composeFourViewPrompt(out, 'new style, sharp focus', ''), out, '重拼结果再拼一次不变（幂等）');
   });
 });

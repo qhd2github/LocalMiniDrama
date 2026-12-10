@@ -57,42 +57,30 @@ function seedStoryboard(db, { charactersJson = JSON.stringify([{ id: 1, name: '�
   ).run(charactersJson, now, now);
 }
 
-describe('#38 角色造型注入视频提示词', () => {
-  it('rebuildVideoPromptForStoryboard 正常返回且 video_prompt 含角色造型', () => {
+const APPEARANCE_RE = /角色造型：|素色连衣裙|丸子头/;
+
+describe('视频提示词不写人物外貌/衣着（交给参考图）', () => {
+  it('rebuildVideoPromptForStoryboard：video_prompt 不再含角色造型', () => {
     const db = createTestDb();
     seedStoryboard(db);
     const sb = svc.rebuildVideoPromptForStoryboard(db, noopLog, 1);
     assert.ok(sb, '应返回更新后的分镜');
-    assert.match(sb.video_prompt, /角色造型：/);
-    assert.match(sb.video_prompt, /「林薇」素色连衣裙，丸子头/);
+    assert.ok(sb.video_prompt && sb.video_prompt.length > 0, '仍要生成视频提示词');
+    assert.match(sb.video_prompt, /林薇走进房间/, '动作描述仍在');
+    assert.doesNotMatch(sb.video_prompt, APPEARANCE_RE, '不得出现外貌/衣着描述');
   });
 
-  it('角色无造型信息时不注入角色造型段', () => {
-    const db = createTestDb();
-    seedStoryboard(db, { appearance: '' });
-    const sb = svc.rebuildVideoPromptForStoryboard(db, noopLog, 1);
-    assert.ok(sb);
-    assert.doesNotMatch(sb.video_prompt, /角色造型：/);
-  });
-
-  it('characters JSON 为空时回退 storyboard_characters 关联表', () => {
-    const db = createTestDb();
-    seedStoryboard(db, { charactersJson: '[]' });
-    db.prepare('INSERT INTO storyboard_characters (storyboard_id, character_id) VALUES (1, 1)').run();
-    const sb = svc.rebuildVideoPromptForStoryboard(db, noopLog, 1);
-    assert.match(sb.video_prompt, /「林薇」素色连衣裙，丸子头/);
-  });
-
-  it('composeStoryboardVideoPrompt 有 character_appearances 时输出角色造型段', () => {
+  it('composeStoryboardVideoPrompt：即便传入 character_appearances 也忽略', () => {
     const prompt = svc.composeStoryboardVideoPrompt(
       { title: '开场', action: '林薇走进房间', character_appearances: '「林薇」素色连衣裙，丸子头' },
       '动漫',
       '16:9'
     );
-    assert.match(prompt, /角色造型：「林薇」素色连衣裙，丸子头/);
+    assert.match(prompt, /动作：林薇走进房间/);
+    assert.doesNotMatch(prompt, APPEARANCE_RE);
   });
 
-  it('deriveStoryboardFieldsFromAi 经 characterAppearances 映射注入造型', () => {
+  it('deriveStoryboardFieldsFromAi：带 characterAppearances 映射也不注入', () => {
     const map = { '1': '「林薇」素色连衣裙，丸子头', 'name:林薇': '「林薇」素色连衣裙，丸子头' };
     const d = svc.deriveStoryboardFieldsFromAi(
       { title: '开场', action: '林薇走进房间', characters: [{ id: 1, name: '林薇' }] },
@@ -100,20 +88,10 @@ describe('#38 角色造型注入视频提示词', () => {
       '16:9',
       { characterAppearances: map }
     );
-    assert.match(d.videoPrompt, /角色造型：「林薇」素色连衣裙，丸子头/);
+    assert.doesNotMatch(d.videoPrompt, APPEARANCE_RE);
   });
 
-  it('deriveStoryboardFieldsFromAi 无映射时不注入（保持原行为）', () => {
-    const d = svc.deriveStoryboardFieldsFromAi(
-      { title: '开场', action: '林薇走进房间', characters: [{ id: 1, name: '林薇' }] },
-      '动漫',
-      '16:9',
-      {}
-    );
-    assert.doesNotMatch(d.videoPrompt, /角色造型：/);
-  });
-
-  it('saveStoryboards 经 deriveOpts 入库的 video_prompt 含角色造型', () => {
+  it('saveStoryboards：入库的 video_prompt 不含角色造型', () => {
     const db = createTestDb();
     seedStoryboard(db, { charactersJson: '[]' });
     svc.saveStoryboards(
@@ -127,6 +105,7 @@ describe('#38 角色造型注入视频提示词', () => {
       { characterAppearances: { '1': '「林薇」素色连衣裙，丸子头', 'name:林薇': '「林薇」素色连衣裙，丸子头' } }
     );
     const row = db.prepare('SELECT video_prompt FROM storyboards WHERE episode_id = 1 AND deleted_at IS NULL').get();
-    assert.match(row.video_prompt, /角色造型：「林薇」素色连衣裙，丸子头/);
+    assert.ok(row.video_prompt && row.video_prompt.length > 0);
+    assert.doesNotMatch(row.video_prompt, APPEARANCE_RE);
   });
 });

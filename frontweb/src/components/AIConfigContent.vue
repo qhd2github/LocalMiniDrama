@@ -985,6 +985,7 @@ input_reference = (图片文件，可选)</pre>
             <li>创建（或更新）<b>图像 / 视频 / 超分</b> 三条 ComfyUI 配置并设为默认</li>
             <li>读取该实例 <code>/userdata?dir=workflows</code> 下<b>全部已保存工作流</b>并转为可执行格式</li>
             <li>同名工作流<b>覆盖</b>，工作流名自动同步进模型下拉</li>
+            <li>鉴权凭据会写进<b>图像 / 视频 / 超分</b> 三条配置，后续提交、查队列、下载产物、导入工作流全部带上</li>
           </ul>
           <p class="one-key-note">💡 地址例：<code>http://127.0.0.1:8188</code> 或远端 <code>https://xxx.pod.compshare.cn</code>（不要带 /v1 或结尾路径）</p>
         </div>
@@ -993,8 +994,16 @@ input_reference = (图片文件，可选)</pre>
         <el-form-item label="ComfyUI 地址" required>
           <el-input v-model="comfyProvisionUrl" placeholder="http://127.0.0.1:8188" clearable />
         </el-form-item>
-        <el-form-item label="API Key">
-          <el-input v-model="comfyProvisionKey" placeholder="本地实例通常无需填写" clearable />
+        <el-form-item label="鉴权凭据">
+          <el-input
+            v-model="comfyProvisionKey"
+            placeholder="未开鉴权可不填；API Token，或 用户名:密码"
+            clearable
+          />
+          <div class="one-key-note" style="margin-top:4px">
+            新版 ComfyUI / ComfyUI-Login 开启鉴权后必填：<code>用户名:密码</code> 自动走 Basic 认证，
+            填纯 Token（<code>comfyui-…</code>）走 Bearer；两种都可直接粘贴，不用加前缀
+          </div>
         </el-form-item>
         <el-form-item label="配置名前缀">
           <el-input v-model="comfyProvisionName" placeholder="默认 ComfyUI，将生成「ComfyUI 图像 / 视频 / 超分」" clearable />

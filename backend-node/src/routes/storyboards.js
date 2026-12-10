@@ -263,6 +263,22 @@ function resolveStoryboardImageLocalPath(db, storageBase, storyboardId, sbRow) {
 }
 
 /** 全能片段：@图片N 与中英字、引号之间补半角空格，便于模型与接口解析 */
+/**
+ * 文案写超时长时，以前会自动把本镜时长撑大并回写库，结果用户改短了也被改回去（“改成 1 秒还是按 11 秒生成”）。
+ * 现在只算出建议时长并告警，时长以用户/请求为准，文案一个字不改。
+ * @returns {{ text: string, durationSec: number, extendedFrom: null, suggestSec: number|null }}
+ */
+function extendUniversalDurationIfNeeded(db, log, sbId, text, currentDurationSec) {
+  const u = require('../services/universalSegmentDurationNormalize');
+  const cur = Number(currentDurationSec) > 0 ? Number(currentDurationSec) : 5;
+  const est = u.estimateUniversalSegmentSeconds(text);
+  if (!est || est.neededSeconds <= cur + 0.5) return { text, durationSec: cur, extendedFrom: null, suggestSec: null };
+  if (log && log.warn) {
+    log.warn('[分镜] 文案偏长，建议加时长（不再自动改）', { id: sbId, duration: cur, suggest: est.neededSeconds, beats: est.beats });
+  }
+  return { text, durationSec: cur, extendedFrom: null, suggestSec: est.neededSeconds };
+}
+
 function normalizeUniversalSegmentAtImageSpacing(text) {
   if (!text || typeof text !== 'string') return text;
   return text.replace(
@@ -645,6 +661,8 @@ function routes(db, log) {
         let text = String(out).trim();
         text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
         text = normalizeUniversalSegmentAtImageSpacing(text);
+        const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
+        text = extInfo.text;
         const nowIso = new Date().toISOString();
         db.prepare('UPDATE storyboards SET universal_segment_text = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL').run(
           text,
@@ -652,8 +670,8 @@ function routes(db, log) {
           sbId
         );
         log.info('[分镜] generateUniversalSegmentPrompt 完成', { id: sbId, len: text.length, duration_sec: durationSec });
-        scheduleH3EnglishRefresh(db, log, sbId, { duration: durationSec });
-        response.success(res, { universal_segment_text: text });
+        scheduleH3EnglishRefresh(db, log, sbId, { duration: extInfo.durationSec });
+        response.success(res, { universal_segment_text: text, duration_sec: extInfo.durationSec, duration_extended_from: extInfo.extendedFrom, duration_suggest_sec: extInfo.suggestSec || null });
       } catch (err) {
         log.error('storyboards generateUniversalSegmentPrompt', { error: err.message });
         response.internalError(res, err.message);
@@ -709,6 +727,8 @@ function routes(db, log) {
       let text = String(finalRaw).trim();
       text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
       text = normalizeUniversalSegmentAtImageSpacing(text);
+      const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
+      text = extInfo.text;
       const nowIso = new Date().toISOString();
       db.prepare('UPDATE storyboards SET universal_segment_text = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL').run(
         text,
@@ -716,8 +736,8 @@ function routes(db, log) {
         sbId
       );
       log.info('[分镜] generateUniversalSegmentStream 完成', { id: sbId, len: text.length, duration_sec: durationSec });
-      scheduleH3EnglishRefresh(db, log, sbId, { duration: durationSec });
-      writeNd({ type: 'done', universal_segment_text: text });
+      scheduleH3EnglishRefresh(db, log, sbId, { duration: extInfo.durationSec });
+      writeNd({ type: 'done', universal_segment_text: text, duration_sec: extInfo.durationSec, duration_extended_from: extInfo.extendedFrom, duration_suggest_sec: extInfo.suggestSec || null });
       res.end();
     },
 
@@ -846,6 +866,8 @@ function routes(db, log) {
       let text = String(finalRaw).trim();
       text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
       text = normalizeUniversalSegmentAtImageSpacing(text);
+      const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
+      text = extInfo.text;
       const nowIso = new Date().toISOString();
       db.prepare('UPDATE storyboards SET universal_segment_text = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL').run(
         text,
@@ -853,8 +875,8 @@ function routes(db, log) {
         sbId
       );
       log.info('[分镜] polishUniversalSegmentStream 完成', { id: sbId, len: text.length, duration_sec: durationSec });
-      scheduleH3EnglishRefresh(db, log, sbId, { duration: durationSec });
-      writeNd({ type: 'done', universal_segment_text: text });
+      scheduleH3EnglishRefresh(db, log, sbId, { duration: extInfo.durationSec });
+      writeNd({ type: 'done', universal_segment_text: text, duration_sec: extInfo.durationSec, duration_extended_from: extInfo.extendedFrom, duration_suggest_sec: extInfo.suggestSec || null });
       res.end();
     },
 
@@ -1218,6 +1240,31 @@ function routes(db, log) {
 
     // 批量推断摄影参数（movement/lighting_style/depth_of_field）
     // 对 episode 下所有缺少这些字段的分镜进行快速文本推断，不调用 AI，毫秒级完成
+    /**
+     * 批量删除分镜（按幕删除 / 清空本集）：前端把要删的 id 传上来，后端逐条软删。
+     * body: { ids: number[] }（最多 500 条）
+     */
+    batchDelete: (req, res) => {
+      try {
+        const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
+        const ids = Array.from(new Set(raw.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)));
+        if (!ids.length) return response.badRequest(res, 'ids 不能为空');
+        if (ids.length > 500) return response.badRequest(res, '单次最多删除 500 条');
+        let deleted = 0;
+        for (const id of ids) {
+          try {
+            if (storyboardService.deleteStoryboard(db, log, id)) deleted += 1;
+          } catch (err) {
+            log.warn('storyboards batchDelete skip', { id, error: err.message });
+          }
+        }
+        log.info('[分镜] batchDelete 完成', { requested: ids.length, deleted });
+        response.success(res, { requested: ids.length, deleted });
+      } catch (err) {
+        log.error('storyboards batchDelete', { error: err.message });
+        response.internalError(res, err.message);
+      }
+    },
     batchInferParams: (req, res) => {
       try {
         const episodeId = Number(req.body?.episode_id);

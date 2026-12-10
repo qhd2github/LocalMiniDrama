@@ -31,6 +31,22 @@ function splitDurationSeconds(dur, m) {
   return Array.from({ length: m }, (_, i) => base + (i < rem ? 1 : 0));
 }
 
+/** 项目风格明显不是写实（动漫/插画/水墨…）时，风格行不能硬写「真人写实」 */
+const NON_PHOTOREAL_STYLE_HINT = /(动漫|二次元|漫画|插画|卡通|水墨|像素|粘土|手绘|anime|manga|illustration|cartoon|pixel|clay)/i;
+
+/** 单镜头正文预算：约 12 字/秒（实测 5 秒塞 250 字会让动作被跳过、转场处崩画面），下限 24 字 */
+function universalSingleShotBudget(durationSec) {
+  const dur = Number(durationSec);
+  const sec = Number.isFinite(dur) && dur > 0 ? dur : 5;
+  return Math.max(24, Math.round(sec * 12));
+}
+
+function buildUniversalStyleLine(styleHint) {
+  const tail = trim(styleHint) || '电影感叙事';
+  const head = NON_PHOTOREAL_STYLE_HINT.test(tail) ? '' : '真人写实, ';
+  return `画面风格和类型: ${head}电影风格, 高清画质, ${tail}`;
+}
+
 /**
  * 分镜批量生成时模型未返回 universal_segment_text 时的多行兜底
  */
@@ -45,7 +61,7 @@ function buildFallbackUniversalMultiBeatText(sb, d, styleHint) {
   const narr = trim(d.narration);
   const atm = trim(sb?.atmosphere);
   const styleTail = trim(styleHint) || '电影感叙事';
-  const styleLine = `画面风格和类型: 真人写实, 电影风格, 高清画质, ${styleTail}`;
+  const styleLine = buildUniversalStyleLine(styleTail);
 
   const lines = [styleLine, `生成一个由以下${M}个分镜组成的视频。`, DEFAULT_LINE3];
 
@@ -82,4 +98,6 @@ module.exports = {
   chooseBeatCount,
   splitDurationSeconds,
   buildFallbackUniversalMultiBeatText,
+  buildUniversalStyleLine,
+  universalSingleShotBudget,
 };

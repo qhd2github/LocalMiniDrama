@@ -199,8 +199,8 @@ function routes(db, cfg, log, uploadService) {
     generateImage: async (req, res) => {
       try {
         const body = req.body || {};
-        // 默认出「单张高清正面照」（不再生成四格设定图 + 裁切）
-        const out = await characterLibraryService.generateCharacterFrontImage(
+        // 默认出「角色设定三视图」（多格参考表）；单张正面照走 generateCharacterFrontImage（保留备用）
+        const out = await characterLibraryService.generateCharacterFourViewImage(
           db,
           log,
           cfg,
@@ -215,7 +215,7 @@ function routes(db, cfg, log, uploadService) {
           return response.badRequest(res, out.error);
         }
         response.success(res, {
-          message: '角色正面照生成任务已提交',
+          message: '角色三视图生成任务已提交',
           image_generation: out.image_generation,
         });
       } catch (err) {

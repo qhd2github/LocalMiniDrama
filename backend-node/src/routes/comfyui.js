@@ -210,7 +210,10 @@ function routes(db, log) {
       try {
         await comfyClient.systemStats({ base_url: baseUrl, api_key: apiKey || '' });
       } catch (err) {
-        return response.badRequest(res, `连不上 ComfyUI（${baseUrl}）：${err.message}`);
+        const hint = /40[13]/.test(String(err.message || ''))
+          ? '；若该实例已开启鉴权，请在「鉴权凭据」填 API Token 或 用户名:密码'
+          : '';
+        return response.badRequest(res, `连不上 ComfyUI（${baseUrl}）：${err.message}${hint}`);
       }
 
       // 2) 三条配置：已存在同类型 ComfyUI 配置就改 base_url，否则新建

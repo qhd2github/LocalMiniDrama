@@ -71,4 +71,45 @@ function normalizeUniversalSegmentShotDurations(text, durationLabel, totalSec) {
   return lines.join('\n');
 }
 
-module.exports = { normalizeUniversalSegmentShotDurations };
+
+/** 中文正文字数预算（与提示词里的「约 12 字/秒」一致） */
+const CHARS_PER_SECOND = 12;
+/** 单条成片 API 的时长上限（H3/Seedance 通用 4–15 秒） */
+const MAX_CLIP_SECONDS = 15;
+const MIN_CLIP_SECONDS = 4;
+
+/**
+ * 解析「分镜k： X秒: 正文」，返回每拍的正文长度（去掉音效/配乐尾行）。
+ * @returns {{ k: number, chars: number, lineIndex: number }[]}
+ */
+function parseUniversalBeatsForBudget(text) {
+  const lines = String(text || '').split(new RegExp('\\r?\\n'));
+  const headRe = new RegExp('^\\s*分镜(\\d+)\\s*[:：]\\s*([0-9.]+)\\s*秒\\s*[:：]\\s*(.*)$');
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(headRe);
+    if (!m) continue;
+    out.push({ k: Number(m[1]) || out.length + 1, chars: String(m[3] || '').trim().length, lineIndex: i });
+  }
+  return out;
+}
+
+/**
+ * 按文案字数推算这一整段需要多少秒：每拍 ceil(字数 / 12)，合计后夹在 4–15 秒。
+ * 用途：文案写超了就把「时长」撑上去（不改一个字），避免 4 秒塞 96 字导致视频压缩/人物闪现。
+ * @returns {{ neededSeconds: number, beats: {k:number, chars:number, seconds:number}[] } | null}
+ */
+function estimateUniversalSegmentSeconds(text) {
+  const beats = parseUniversalBeatsForBudget(text);
+  if (!beats.length) return null;
+  const detailed = beats.map((b) => ({
+    k: b.k,
+    chars: b.chars,
+    seconds: Math.max(2, Math.ceil(b.chars / CHARS_PER_SECOND)),
+  }));
+  const raw = detailed.reduce((sum, b) => sum + b.seconds, 0);
+  const neededSeconds = Math.min(MAX_CLIP_SECONDS, Math.max(MIN_CLIP_SECONDS, raw));
+  return { neededSeconds, beats: detailed };
+}
+
+module.exports = { normalizeUniversalSegmentShotDurations, estimateUniversalSegmentSeconds, parseUniversalBeatsForBudget, CHARS_PER_SECOND, MAX_CLIP_SECONDS };

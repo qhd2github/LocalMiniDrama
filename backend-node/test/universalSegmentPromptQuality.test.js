@@ -111,3 +111,13 @@ test('H3 配乐：英文化结果进 non_diegetic_music，没给才退回 N/A', 
   });
   assert.match(base.prompt, /non_diegetic_music: A single sustained drone\./);
 });
+
+// ── 尾帧衔接关闭时，提示词不能再把「衔接首帧」占成 @图片1 ──
+test('尾帧衔接开关关闭时，bundle 不把上一镜末帧当参考槽位', () => {
+  const lib = require('../src/services/universalSegmentPromptBundle');
+  const fs = require('fs');
+  const src = fs.readFileSync(require('path').join(__dirname, '..', 'src/services/universalSegmentPromptBundle.js'), 'utf8');
+  assert.match(src, /Number\(sb\.link_tail_prev\) === 1 && sb\.first_frame_image_id/, '槽位必须由 link_tail_prev 开关控制');
+  assert.match(src, /link_tail_prev/, 'SELECT 必须带出 link_tail_prev');
+  assert.equal(typeof lib.buildUniversalSegmentUserPromptBundle, 'function');
+});

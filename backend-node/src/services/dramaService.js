@@ -788,9 +788,21 @@ function finalizeEpisode(db, log, episodeId, baseUrl, body = {}) {
   const ep = db.prepare('SELECT id, drama_id, episode_number FROM episodes WHERE id = ? AND deleted_at IS NULL').get(episodeId);
   if (!ep) return null;
   const drama = db.prepare('SELECT title FROM dramas WHERE id = ? AND deleted_at IS NULL').get(ep.drama_id);
-  const storyboards = db.prepare(
+  let storyboards = db.prepare(
     'SELECT id, storyboard_number, duration FROM storyboards WHERE episode_id = ? AND deleted_at IS NULL ORDER BY storyboard_number ASC'
   ).all(episodeId);
+  // 允许只合成一段：body.from_storyboard_number / to_storyboard_number（闭区间，按镜号）
+  const fromNum = body.from_storyboard_number != null && body.from_storyboard_number !== '' ? Number(body.from_storyboard_number) : null;
+  const toNum = body.to_storyboard_number != null && body.to_storyboard_number !== '' ? Number(body.to_storyboard_number) : null;
+  if (Number.isFinite(fromNum) || Number.isFinite(toNum)) {
+    const lo = Number.isFinite(fromNum) ? fromNum : -Infinity;
+    const hi = Number.isFinite(toNum) ? toNum : Infinity;
+    if (lo > hi) {
+      return { message: '起始分镜不能大于结束分镜', merge_id: null, episode_id: episodeId, scenes_count: 0, task_id: null };
+    }
+    storyboards = storyboards.filter((sb) => Number(sb.storyboard_number) >= lo && Number(sb.storyboard_number) <= hi);
+    log.info('Finalize merge range', { episode_id: episodeId, from: Number.isFinite(lo) ? lo : null, to: Number.isFinite(hi) ? hi : null, count: storyboards.length });
+  }
   const videoMergeService = require('./videoMergeService');
   const scenes = [];
   for (let i = 0; i < storyboards.length; i++) {

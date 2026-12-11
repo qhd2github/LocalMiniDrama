@@ -14,11 +14,19 @@ function log(level, msg, ...args) {
   try {
     console.log(line.trimEnd());
   } catch (_) {}
-  const logFile = process.env.LOG_FILE;
+  // 默认同时写 data/server.log：500 / unhandledRejection 只看终端会随重启丢失，排查无据可查。
+  // 关闭方式：LOG_FILE=""（留空即不写文件）；自定义：LOG_FILE=/path/to/x.log
+  const logFile = process.env.LOG_FILE !== undefined ? process.env.LOG_FILE : './data/server.log';
   if (logFile) {
     try {
       const dir = path.dirname(logFile);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      // 20MB 轮转一次，避免长期运行把盘写满
+      try {
+        if (fs.existsSync(logFile) && fs.statSync(logFile).size > 20 * 1024 * 1024) {
+          fs.renameSync(logFile, logFile + '.1');
+        }
+      } catch (_) {}
       fs.appendFileSync(logFile, line);
     } catch (_) {}
   }

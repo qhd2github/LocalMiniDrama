@@ -1,6 +1,6 @@
 {
   "name": "localminidrama-desktop",
-  "version": "1.2.11",
+  "version": "1.2.12",
   "description": "LocalMiniDrama 本地桌面客户端",
   "main": "main.js",
   "author": "LocalMiniDrama",
@@ -48,6 +48,7 @@
     },
     "files": [
       "main.js",
+      "preload.js",
       "package.json",
       "backend-app/**/*",
       "node_modules/**/*"

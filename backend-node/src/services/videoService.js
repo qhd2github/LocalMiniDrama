@@ -895,7 +895,15 @@ function createGeneration(db, log, body) {
   ).run(dramaId, storyboardId, provider, prompt, resolvedModel, duration, aspectRatio, resolution, seed, cameraFixed, watermark, imageUrl, firstFrameUrl, lastFrameUrl, refImagesJson, task.id, now, now);
   const videoGenId = db.prepare('SELECT last_insert_rowid() as id').get().id;
   setImmediate(() => {
-    processVideoGeneration(db, log, videoGenId);
+    // 必须 catch：processVideoGeneration 是 async，函数体开头（try 之前）若抛错
+    // 会变成 unhandledRejection → Node 直接退出 → 之后所有请求 500/连接失败
+    Promise.resolve()
+      .then(() => processVideoGeneration(db, log, videoGenId))
+      .catch((err) => {
+        log.error('processVideoGeneration unhandled', { id: videoGenId, error: err && err.message });
+        try { setVideoGenFailed(db, videoGenId, (err && err.message) || '视频生成异常', new Date().toISOString()); } catch (_) {}
+        try { activeVideoPolls.delete(videoGenId); } catch (_) {}
+      });
   });
   return getById(db, videoGenId) || { id: videoGenId, task_id: task.id, status: 'processing' };
 }

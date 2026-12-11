@@ -605,7 +605,16 @@
                       @dragleave="onResourceDragLeave($event, 'char-' + char.id)"
                       @drop="onResourceDrop($event, 'character', char.id)"
                     >
-                      <img v-if="hasAssetImage(char)" :src="assetImageUrl(char)" class="cover-img" alt="" />
+                      <img
+                        v-if="hasAssetImage(char)"
+                        :src="assetImageUrl(char)"
+                        class="cover-img"
+                        alt=""
+                        draggable="true"
+                        title="可拖到剪辑软件 / 文件夹"
+                        @mouseenter="prefetchDragPath(assetImageUrl(char))"
+                        @dragstart="onMediaDragStart($event, assetImageUrl(char), 'char')"
+                      />
                       <div v-else-if="char.error_msg || char.errorMsg" class="cover-placeholder error" :title="char.error_msg || char.errorMsg">{{ char.error_msg || char.errorMsg }}</div>
                       <div v-else class="cover-placeholder">暂无图</div>
                       <div v-if="dragOverResourceKey === 'char-' + char.id" class="asset-cover-drop-hint">松开上传</div>
@@ -723,7 +732,16 @@
                       @dragleave="onResourceDragLeave($event, 'prop-' + prop.id)"
                       @drop="onResourceDrop($event, 'prop', prop.id)"
                     >
-                      <img v-if="hasAssetImage(prop)" :src="assetImageUrl(prop)" class="cover-img" alt="" />
+                      <img
+                        v-if="hasAssetImage(prop)"
+                        :src="assetImageUrl(prop)"
+                        class="cover-img"
+                        alt=""
+                        draggable="true"
+                        title="可拖到剪辑软件 / 文件夹"
+                        @mouseenter="prefetchDragPath(assetImageUrl(prop))"
+                        @dragstart="onMediaDragStart($event, assetImageUrl(prop), 'prop')"
+                      />
                       <div v-else-if="prop.error_msg || prop.errorMsg" class="cover-placeholder error" :title="prop.error_msg || prop.errorMsg">{{ prop.error_msg || prop.errorMsg }}</div>
                       <div v-else class="cover-placeholder">暂无图</div>
                       <div v-if="dragOverResourceKey === 'prop-' + prop.id" class="asset-cover-drop-hint">松开上传</div>
@@ -844,7 +862,16 @@
                       @dragleave="onResourceDragLeave($event, 'scene-' + scene.id)"
                       @drop="onResourceDrop($event, 'scene', scene.id)"
                     >
-                      <img v-if="hasAssetImage(scene)" :src="assetImageUrl(scene)" class="cover-img" alt="" />
+                      <img
+                        v-if="hasAssetImage(scene)"
+                        :src="assetImageUrl(scene)"
+                        class="cover-img"
+                        alt=""
+                        draggable="true"
+                        title="可拖到剪辑软件 / 文件夹"
+                        @mouseenter="prefetchDragPath(assetImageUrl(scene))"
+                        @dragstart="onMediaDragStart($event, assetImageUrl(scene), 'scene')"
+                      />
                       <div v-else-if="scene.error_msg || scene.errorMsg" class="cover-placeholder error" :title="scene.error_msg || scene.errorMsg">{{ scene.error_msg || scene.errorMsg }}</div>
                       <div v-else class="cover-placeholder">暂无图</div>
                       <div v-if="dragOverResourceKey === 'scene-' + scene.id" class="asset-cover-drop-hint">松开上传</div>
@@ -1508,6 +1535,10 @@
                             :src="assetImageUrl(getSbFirstImage(sb.id))"
                             class="sb-generated-img"
                             alt=""
+                            draggable="true"
+                            title="可拖到剪辑软件"
+                            @mouseenter="prefetchDragPath(assetImageUrl(getSbFirstImage(sb.id)))"
+                            @dragstart="onMediaDragStart($event, assetImageUrl(getSbFirstImage(sb.id)), 'first')"
                             @click="openImagePreview(assetImageUrl(getSbFirstImage(sb.id)), getSbFirstImage(sb.id))"
                           />
                         </template>
@@ -1516,6 +1547,10 @@
                             :src="imageUrl(sb.composed_image || sb.image_url)"
                             class="sb-generated-img"
                             alt=""
+                            draggable="true"
+                            title="可拖到剪辑软件 / 文件夹"
+                            @mouseenter="prefetchDragPath(imageUrl(sb.composed_image || sb.image_url))"
+                            @dragstart="onMediaDragStart($event, imageUrl(sb.composed_image || sb.image_url), 'first')"
                             @click="openImagePreview(imageUrl(sb.composed_image || sb.image_url))"
                           />
                         </template>
@@ -1544,7 +1579,10 @@
                             :src="assetImageUrl(getSbLastImage(sb.id))"
                             class="sb-generated-img"
                             alt=""
-                            :title="getSbLastImage(sb.id).prompt || ''"
+                            draggable="true"
+                            :title="getSbLastImage(sb.id).prompt || '可拖到剪辑软件'"
+                            @mouseenter="prefetchDragPath(assetImageUrl(getSbLastImage(sb.id)))"
+                            @dragstart="onMediaDragStart($event, assetImageUrl(getSbLastImage(sb.id)), 'last')"
                             @click="openImagePreview(assetImageUrl(getSbLastImage(sb.id)), getSbLastImage(sb.id))"
                           />
                         </template>
@@ -1686,6 +1724,10 @@
                   controls
                   class="sb-video-player"
                   preload="metadata"
+                  draggable="true"
+                  title="可拖到剪辑软件（剪映 / Premiere / 资源管理器）"
+                  @mouseenter="prefetchDragPath(sbVideoLocalUrl(sb))"
+                  @dragstart="onMediaDragStart($event, sbVideoLocalUrl(sb), 'video')"
                 />
                 <div
                   v-else
@@ -1763,7 +1805,15 @@
                   :title="`${item.label}（点击切换）`"
                   @click="onSelectSbMainVideo(sb, item.video)"
                 >
-                  <video :src="item.src" preload="metadata" class="sb-video-thumb-player" />
+                  <video
+                    :src="item.src"
+                    preload="metadata"
+                    class="sb-video-thumb-player"
+                    draggable="true"
+                    title="可拖到剪辑软件"
+                    @mouseenter="prefetchDragPath(item.src)"
+                    @dragstart.stop="onMediaDragStart($event, item.src, 'video')"
+                  />
                   <span class="sb-video-thumb-label">{{ item.label }}</span>
                 </div>
               </div>
@@ -1859,6 +1909,27 @@
       <!-- 8. 合成视频 -->
       <section id="anchor-video" class="section card">
         <h2 class="section-title">合成视频</h2>
+        <div v-if="storyboards.length" class="merge-range-bar">
+          <span class="merge-range-label">合成区间</span>
+          <el-select v-model="mergeFromNumber" size="small" style="width:190px" placeholder="起始分镜">
+            <el-option
+              v-for="sb in mergeRangeOptions"
+              :key="'from-' + sb.storyboard_number"
+              :label="`#${sb.storyboard_number} ${sb.title || ''}`.trim()"
+              :value="sb.storyboard_number"
+            />
+          </el-select>
+          <span class="merge-range-sep">→</span>
+          <el-select v-model="mergeToNumber" size="small" style="width:190px" placeholder="结束分镜">
+            <el-option
+              v-for="sb in mergeRangeOptions"
+              :key="'to-' + sb.storyboard_number"
+              :label="`#${sb.storyboard_number} ${sb.title || ''}`.trim()"
+              :value="sb.storyboard_number"
+            />
+          </el-select>
+          <span class="merge-range-hint">共 {{ mergeRangeCount }} 镜（只合成这一段的视频）</span>
+        </div>
         <el-button
           type="primary"
           size="large"
@@ -1885,6 +1956,10 @@
             controls
             class="video-preview-player"
             preload="metadata"
+            draggable="true"
+            title="可拖到剪辑软件"
+            @mouseenter="prefetchDragPath(currentEpisodeVideoUrl)"
+            @dragstart="onMediaDragStart($event, currentEpisodeVideoUrl, 'merged')"
           />
         </div>
       </section>
@@ -2961,6 +3036,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, reactive, nextTick } 
 import { useAgentContext } from '@/stores/agentContext'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import request from '@/utils/request'
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Setting, Plus, Minus, Sunny, Moon, MagicStick, Upload, Delete, Check, Loading, WarningFilled, User, Box, Picture, Film, VideoCamera, Document, InfoFilled, Refresh, ZoomIn, QuestionFilled, DocumentAdd, Expand, Fold, VideoPlay, Grid, Close } from '@element-plus/icons-vue'
 import { useTheme } from '@/composables/useTheme'
 import { useFilmStore } from '@/stores/film'
@@ -3198,6 +3274,11 @@ const storyboardSegments = computed(() => {
   return Array.from(map.values()).sort((a, b) => a.index - b.index)
 })
 const storyboards = computed(() => store.storyboards)
+// 切集/重新生成分镜后，合成区间回到整集首尾
+watch(
+  () => (storyboards.value || []).map((sb) => Number(sb.storyboard_number)).join(','),
+  () => { mergeFromNumber.value = null; mergeToNumber.value = null; ensureMergeRange() }
+)
 const currentEpisode = computed(() => store.currentEpisode)
 const currentEpisodeId = computed(() => store.currentEpisode?.id ?? null)
 const videoProgress = computed(() => store.videoProgress)
@@ -8114,8 +8195,35 @@ async function startBatchVideoGeneration() {
   }
 }
 
+// ── 合成区间（按镜号，闭区间）──
+const mergeFromNumber = ref(null)
+const mergeToNumber = ref(null)
+const mergeRangeOptions = computed(() =>
+  [...storyboards.value]
+    .sort((a, b) => Number(a.storyboard_number) - Number(b.storyboard_number))
+    .map((sb) => ({ storyboard_number: Number(sb.storyboard_number), title: sb.title || '' }))
+)
+const mergeRangeCount = computed(() => {
+  const list = mergeRangeOptions.value
+  if (!list.length) return 0
+  const lo = Number(mergeFromNumber.value ?? list[0].storyboard_number)
+  const hi = Number(mergeToNumber.value ?? list[list.length - 1].storyboard_number)
+  return list.filter((x) => x.storyboard_number >= lo && x.storyboard_number <= hi).length
+})
+/** 分镜增删/切集后：区间缺省值跟到首尾 */
+function ensureMergeRange() {
+  const list = mergeRangeOptions.value
+  if (!list.length) { mergeFromNumber.value = null; mergeToNumber.value = null; return }
+  if (!Number.isFinite(Number(mergeFromNumber.value))) mergeFromNumber.value = list[0].storyboard_number
+  if (!Number.isFinite(Number(mergeToNumber.value))) mergeToNumber.value = list[list.length - 1].storyboard_number
+}
+
 function getFinalizeMergeOptions() {
+  ensureMergeRange()
+  const lo = Number(mergeFromNumber.value)
+  const hi = Number(mergeToNumber.value)
   return {
+    ...(Number.isFinite(lo) && Number.isFinite(hi) ? { from_storyboard_number: lo, to_storyboard_number: hi } : {}),
     burn_narration_subtitles: !!videoSubtitle.value,
     burn_dialogue_audio: !!videoBurnDialogue.value,
     watermark_text: videoWatermark.value ? String(videoWatermarkText.value || '').trim().slice(0, 200) : '',
@@ -11913,6 +12021,18 @@ html.light .sb-narration-input :deep(.el-textarea__inner::placeholder) {
   padding-top: 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
+.merge-range-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #606266;
+}
+.merge-range-label { font-weight: 600; }
+.merge-range-sep { color: #909399; }
+.merge-range-hint { color: #909399; }
 .video-preview-label {
   margin: 0 0 10px;
   font-size: 0.95rem;

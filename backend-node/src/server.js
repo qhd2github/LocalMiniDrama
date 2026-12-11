@@ -16,6 +16,16 @@ const { createApp } = require('./app.js');
 const { closeDb } = require('./db/index.js');
 const logger = require('./logger.js');
 
+// 崩溃栈默认只到 stderr（终端），重启后就没法查了 → 一并写进 server.log
+process.on('uncaughtException', (err) => {
+  try { logger.error('uncaughtException', { error: err && err.message, stack: err && err.stack }); } catch (_) {}
+  if (process.env.LMD_KEEP_ALIVE_ON_CRASH !== '1') setTimeout(() => process.exit(1), 50);
+});
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  try { logger.error('unhandledRejection', { error: err.message, stack: err.stack }); } catch (_) {}
+});
+
 const path = require('path');
 const { app, config, db } = createApp();
 const port = Number(process.env.PORT) || config.server?.port || 5679;

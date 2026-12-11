@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -180,12 +180,49 @@ function findFreePort(preferredPort) {
   });
 }
 
+/**
+ * 原生拖拽：渲染进程发起 → 主进程 startDrag。
+ * 只有这样拖动才是「真实文件」，剪映 / Premiere / 资源管理器才能接收。
+ */
+ipcMain.handle('lmd:start-drag', (event, absPath) => {
+  try {
+    const p = String(absPath || '');
+    if (!p) return { ok: false, error: '空路径' };
+    if (!fs.existsSync(p)) return { ok: false, error: '文件不存在: ' + p };
+    // 拖拽图标：图片直接用自身，视频/其他用小图标
+    let icon;
+    try {
+      const ext = path.extname(p).toLowerCase();
+      if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+        icon = nativeImage.createFromPath(p).resize({ width: 160 });
+      }
+    } catch (_) {}
+    // 图标缺失时用 1x1 透明图兜底（startDrag 部分版本要求 icon 非空）
+    if (!icon || icon.isEmpty()) {
+      const TRANSPARENT_PNG = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      icon = nativeImage.createFromBuffer(TRANSPARENT_PNG);
+    }
+    event.sender.startDrag({ file: p, icon });
+    return { ok: true };
+  } catch (err) {
+    writeMainLog('startDrag failed: ' + (err && err.message));
+    return { ok: false, error: String(err && err.message || err) };
+  }
+});
+
 function createWindow(port) {
   Menu.setApplicationMenu(null);
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
-    webPreferences: { nodeIntegration: false, contextIsolation: true },
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      preload: path.join(__dirname, 'preload.js'),
+    },
     show: false,
   });
   win.once('ready-to-show', () => {

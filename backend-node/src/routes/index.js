@@ -258,6 +258,32 @@ function setupRouter(cfg, db, log) {
   r.get('/images/:id', images.get);
   r.delete('/images/:id', images.delete);
 
+  /**
+   * 拖拽到外部剪辑软件用：/static 地址 → 磁盘绝对路径。
+   * 浏览器沙箱拿不到真实路径，Electron 主进程 startDrag 需要绝对路径。
+   */
+  r.get('/media/local-path', (req, res) => {
+    try {
+      const path = require('path');
+      const fs = require('fs');
+      const raw = String(req.query?.url || req.query?.path || '').trim();
+      if (!raw) return response.badRequest(res, '缺少 url 参数');
+      if (/^https?:/i.test(raw)) return response.badRequest(res, '仅支持本地 /static 资源');
+      const rel = raw.replace(/^\/static\//, '').replace(/^\/+/, '');
+      const root = cfg.storage?.local_path
+        ? (path.isAbsolute(cfg.storage.local_path) ? cfg.storage.local_path : path.join(process.cwd(), cfg.storage.local_path))
+        : path.join(process.cwd(), 'data', 'storage');
+      const abs = path.resolve(root, decodeURIComponent(rel));
+      // 目录穿越保护：必须落在 storage 根目录内
+      if (!abs.startsWith(path.resolve(root) + path.sep)) return response.badRequest(res, '非法路径');
+      if (!fs.existsSync(abs)) return response.notFound(res, '文件不存在');
+      response.success(res, { abs_path: abs, size: fs.statSync(abs).size });
+    } catch (err) {
+      log.error('media local-path', { error: err.message });
+      response.internalError(res, err.message);
+    }
+  });
+
   // ---------- videos ----------
   r.get('/videos', videos.list);
   r.post('/videos', videos.create);

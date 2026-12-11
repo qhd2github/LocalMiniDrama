@@ -14,7 +14,7 @@ const SB = {
   shot_type: '中景', angle: '左侧过肩 平视', angle_h: 'left', angle_v: 'eye_level', angle_s: 'medium',
   movement: 'tracking', lighting_style: 'night', depth_of_field: 'medium',
   characters: '[{"id": 5, "name": "刘钦"}]', local_path: null, duration: 5,
-  segment_index: 0, segment_title: '出门', first_frame_image_id: 99,
+  segment_index: 0, segment_title: '出门', first_frame_image_id: 99, link_tail_prev: 1,
 };
 
 /** 只实现这次用到的 SQL 的极简假 DB */
@@ -82,4 +82,18 @@ test('全能文案不再注入服装台账；改为「外貌/服装只认参考�
   assert.match(out.userPrompt, /APPEARANCE_AND_COSTUME_RULE/);
   assert.match(out.userPrompt, /禁止写人物外貌、发型、服装/);
   assert.match(out.userPrompt, /只由参考图 @图片N 决定/);
+});
+
+test('尾帧衔接开关关闭：上一镜末帧不再占 @图片1（提示词里不许引用）', () => {
+  const SB_OFF = { ...SB, link_tail_prev: 0 };
+  const base = makeDb();
+  const dbOff = { prepare: (sql) => (/FROM storyboards WHERE id = \?/.test(sql) ? { get: () => SB_OFF } : base.prepare(sql)) };
+  const out = buildUniversalSegmentUserPromptBundle(dbOff, 10, {}, {});
+  assert.equal(out.ok, true, out.message);
+  const map = out.userPrompt.split('\n').filter((l) => /^@图片\d+ = /.test(l));
+  assert.deepEqual(map, [
+    '@图片1 = 场景「院子」',
+    '@图片2 = 角色「刘钦」',
+  ], '关闭尾帧衔接后槽位应从场景开始');
+  assert.match(out.userPrompt, /未启用尾帧衔接/);
 });

@@ -15,7 +15,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       action, dialogue, narration, result, atmosphere, layout_description,
       image_prompt, polished_prompt, video_prompt, universal_segment_text,
       shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field,
-      characters, local_path, duration, segment_index, segment_title, first_frame_image_id
+      characters, local_path, duration, segment_index, segment_title, first_frame_image_id, link_tail_prev
      FROM storyboards WHERE id = ? AND deleted_at IS NULL`
   ).get(sbId);
   if (!sb) return { ok: false, code: 'not_found', message: '分镜不存在' };
@@ -225,8 +225,10 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   };
   // 衔接首帧（上一镜视频末帧）：由 /storyboards/:id/link-tail-frame 建档并写进 first_frame_image_id。
   // 排在最前（@图片1）：ref2va 里 Picture 1 权重最高，也不会被 max_reference_images 截断丢掉。
+  // 仅在「尾帧衔接」开关（link_tail_prev）打开时才参与：关掉开关后旧记录仍留在库里，
+  // 不能让它继续占 @图片1，否则提示词里会一直引用一张本次生成根本不会传的图。
   let hasBridgeFrame = false;
-  if (sb.first_frame_image_id) {
+  if (Number(sb.link_tail_prev) === 1 && sb.first_frame_image_id) {
     let bridgeFrameRow = null;
     try {
       bridgeFrameRow = db
@@ -326,7 +328,9 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     '- 位置：LAYOUT_CONTRACT 里写明的道具/家具/人物位置必须逐字沿用；同一集同一场景内，同一道具的位置不得改变（除非剧本要求移动，且必须在正文写出移动过程）。',
     '- 位置：文案里指道具时必须同时给出位置（如「你左前方地面、距榻沿一臂的灰陶炭盆」），禁止只写「炭盆」；不得使用「旁边 / 一类」这类模糊方位。',
     '- 承接：若 PREV_UNIVERSAL_SEGMENT 非空，第一个子分镜必须写成接续上一镜结尾的同一空间、同一站位、同一姿势；除非本镜 LOCATION 与上一镜不同，禁止用「重新起幅/切至新场景」式开场。',
-    '- 承接取景：有「衔接首帧」参考图时，第一条子分镜的景别与取景范围必须与上一镜结尾一致（可以更紧推进，不得更松拉远）；景别变大、人物在画面里变小，都会在剪辑点上产生跳帧感。',
+    hasBridgeFrame
+      ? '- 承接取景：本镜有「衔接首帧」参考图，第一条子分镜的景别与取景范围必须与上一镜结尾一致（可以更紧推进，不得更松拉远）；景别变大、人物在画面里变小，都会在剪辑点上产生跳帧感。'
+      : '- 承接取景：本镜未启用尾帧衔接（没有衔接首帧参考图），第一条子分镜可重新取景，但仍要承接上一镜结尾的空间与站位。',
     '- 服装：一律不写（见 APPEARANCE_AND_COSTUME_RULE）；人物外观完全由参考图决定，文字里的任何服装描述都可能覆盖参考图造成换装。',
     '- 道具：子分镜出现道具时，按 PROP_DETAIL 写清外观（材质/颜色/新旧），并绑定对应 @图片N；不要用泛指词（如「手里的东西」）代替。',
     '- 上一镜已持有的道具、已完成的动作（如缝到一半的小衣裳）在本镜延续时必须继续持有/延续，不得凭空消失。',

@@ -288,9 +288,24 @@ function normalizeVideoFileToTargetPixels(absPath, tw, th, log, videoGenId) {
   const tmpOut = absPath + '.norm-' + randomUUID().slice(0, 8) + (path.extname(absPath) || '.mp4');
   // 只用高质量档：crf 18 + slow 以尽量减少二次编码损失
   const baseArgs = ['-y', '-i', absPath, '-vf', vf, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
-  let r = spawnSync(ffmpeg, [...baseArgs, '-c:a', 'copy', tmpOut], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  // 刚下载完的文件偶尔还是空的/被占用（杀软扫描、写入未 flush）→ 0 帧立刻失败
+  // 这里重试 + 系统 ffmpeg 兜底，否则产物会带着 736/1088 这种高度混进成片
+  const runOnce = (bin) => {
+    let rr = spawnSync(bin, [...baseArgs, '-c:a', 'copy', tmpOut], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    if (rr.status !== 0) rr = spawnSync(bin, [...baseArgs, '-an', tmpOut], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    return rr;
+  };
+  let r = runOnce(ffmpeg);
   if (r.status !== 0) {
-    r = spawnSync(ffmpeg, [...baseArgs, '-an', tmpOut], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    for (let attempt = 2; attempt <= 3 && r.status !== 0; attempt += 1) {
+      spawnSync(process.platform === 'win32' ? 'cmd' : 'sh', process.platform === 'win32' ? ['/c', 'timeout', '/t', '1', '/nobreak', '>nul'] : ['-c', 'sleep 1'], { encoding: 'utf8' });
+      log.info('[视频] 画幅归一化重试', { videoGenId, attempt });
+      r = runOnce(ffmpeg);
+    }
+    if (r.status !== 0 && !/ffmpeg(\.exe)?$/i.test(ffmpeg)) {
+      log.info('[视频] 内置 ffmpeg 归一化失败，改用系统 ffmpeg', { videoGenId });
+      r = runOnce('ffmpeg');
+    }
   }
   if (r.status !== 0) {
     log.warn('[视频] 画幅归一化失败（保留原文件）', {
@@ -916,6 +931,7 @@ function deleteById(db, log, id) {
 
 module.exports = {
   resolutionTargetPixels,
+  normalizeVideoFileToTargetPixels,
   downloadVideoToLocal,
   list,
   getById,

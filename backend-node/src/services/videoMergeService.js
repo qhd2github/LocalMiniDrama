@@ -141,7 +141,9 @@ function probeClipsCompatible(localPaths, log) {
   const { spawnSync } = require('child_process');
   const ffprobeBin = getFfprobePath();
   if (!ffprobeBin) return { compatible: true, reason: 'no ffprobe' };
-  let first = null;
+  // 逐条收集，最后取「出现最多的规格」当目标：
+  // 以前用第一条，一旦某条是 720 而第一条是 736/1088，整片规格就被那条决定
+  const all = [];
   for (const p of localPaths) {
     const r = spawnSync(ffprobeBin, [
       '-v', 'error', '-select_streams', 'v:0',
@@ -163,18 +165,30 @@ function probeClipsCompatible(localPaths, log) {
       sar: info.sample_aspect_ratio && info.sample_aspect_ratio !== 'N/A' ? info.sample_aspect_ratio : '1:1',
       fps,
     };
-    if (!first) { first = cur; continue; }
-    if (cur.w !== first.w || cur.h !== first.h) {
-      return { compatible: false, reason: `resolution ${cur.w}x${cur.h} != ${first.w}x${first.h}`, width: first.w, height: first.h, fps: first.fps };
-    }
-    if (cur.sar !== first.sar) {
-      return { compatible: false, reason: `SAR ${cur.sar} != ${first.sar}`, width: first.w, height: first.h, fps: first.fps };
-    }
-    if (cur.fps !== first.fps) {
-      return { compatible: false, reason: `fps ${cur.fps} != ${first.fps}`, width: first.w, height: first.h, fps: first.fps };
-    }
+    all.push(cur);
   }
-  return { compatible: true, reason: 'ok', width: first?.w, height: first?.h, fps: first?.fps };
+  if (all.length === 0) return { compatible: true, reason: 'no clips' };
+  // 众数规格（先按 宽x高，再按时帧率），并列时取先出现的
+  const tally = new Map();
+  for (const c of all) {
+    const key = `${c.w}x${c.h}|${c.sar}|${c.fps}`;
+    const hit = tally.get(key) || { key, c, n: 0 };
+    hit.n += 1;
+    tally.set(key, hit);
+  }
+  const mode = [...tally.values()].sort((a, b) => b.n - a.n)[0];
+  const target = mode.c;
+  const mismatch = [...tally.values()].filter((t) => t.key !== mode.key);
+  if (mismatch.length > 0) {
+    return {
+      compatible: false,
+      reason: `规格不一致：${mode.key.replace('|', ' ')} 占 ${mode.n}/${all.length}，异常 ${mismatch.map((m) => `${m.key.split('|')[0]}×${m.n}`).join(', ')}`,
+      width: target.w,
+      height: target.h,
+      fps: target.fps,
+    };
+  }
+  return { compatible: true, reason: 'ok', width: target.w, height: target.h, fps: target.fps };
 }
 
 function buildConcatArgs(listFile, outputPath, transcode = false, norm = null) {

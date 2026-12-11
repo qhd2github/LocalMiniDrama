@@ -1963,6 +1963,60 @@
           />
         </div>
       </section>
+
+      <!-- 9. 背景音乐 -->
+      <section id="anchor-music" class="section card">
+        <h2 class="section-title">背景音乐</h2>
+        <p class="music-hint">
+          用一句话描述想要的氛围/风格（如「紧张悬疑，弦乐持续低音，鼓点渐强」），调用 ComfyUI 音频工作流生成。
+        </p>
+        <div class="music-bar">
+          <el-input
+            v-model="musicPrompt"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 5 }"
+            placeholder="音乐风格描述：情绪 / 乐器 / 节奏 / 参考氛围"
+            :disabled="musicGenerating"
+          />
+        </div>
+        <div class="music-bar">
+          <el-select v-model="musicModel" size="small" style="width:260px" placeholder="音频工作流" clearable>
+            <el-option v-for="m in musicModels" :key="m.name" :label="m.name" :value="m.name" />
+          </el-select>
+          <el-button
+            type="primary"
+            size="large"
+            :loading="musicGenerating"
+            :disabled="!musicPrompt.trim() || musicGenerating || !musicModels.length"
+            @click="onGenerateMusic"
+          >
+            生成背景音乐
+          </el-button>
+          <span v-if="!musicModels.length" class="music-hint">
+            还没有「音频」类型的工作流：先在「ComfyUI 工作流」里导入一个音乐工作流并把类型设为 audio
+          </span>
+        </div>
+        <div v-for="item in musicItems" :key="item.id" class="music-item">
+          <div class="music-item-head">
+            <span class="music-item-prompt" :title="item.prompt">{{ item.prompt }}</span>
+            <el-tag v-if="item.status === 'processing'" type="warning" size="small">生成中</el-tag>
+            <el-tag v-else-if="item.status === 'failed'" type="danger" size="small">失败</el-tag>
+            <el-button size="small" type="danger" link @click="onDeleteMusic(item)">删除</el-button>
+          </div>
+          <div v-if="item.status === 'failed'" class="music-item-error">{{ item.error_msg }}</div>
+          <audio
+            v-else-if="item.audio_url"
+            :src="imageUrl(item.audio_url)"
+            controls
+            preload="metadata"
+            class="music-audio"
+            draggable="true"
+            title="可拖到剪辑软件"
+            @mouseenter="prefetchDragPath(imageUrl(item.audio_url))"
+            @dragstart="onMediaDragStart($event, imageUrl(item.audio_url), 'music')"
+          />
+        </div>
+      </section>
     </main>
 
     <!-- 添加道具弹窗 -->
@@ -3043,6 +3097,7 @@ import { useFilmStore } from '@/stores/film'
 import { useGenerationTaskStore, GEN_RESOURCE } from '@/stores/generationTaskStore'
 import { syncGeneratingSetsFromStore, buildEpisodeContext, buildExtractTaskMeta, isEpisodeExtractRunning } from '@/composables/useGenerationTaskSync'
 import { dramaAPI } from '@/api/drama'
+import { musicAPI } from '@/api/music'
 import { generationAPI } from '@/api/generation'
 import { aiAPI } from '@/api/ai'
 import { characterAPI } from '@/api/characters'
@@ -4104,6 +4159,114 @@ function imageUrl(url) {
   const base = (baseUrl.value || '').replace(/\/$/, '')
   return base ? base + '/' + url.replace(/^\//, '') : url
 }
+/* ── 拖到外部剪辑软件 / 文件夹（Electron 走原生文件拖拽，浏览器退化为 URL 拖拽）── */
+const dragAbsPathCache = new Map()
+
+/** 预取本地绝对路径（后端 /media/local-path）；hover 时提前拿好，dragstart 才能同步用上 */
+async function prefetchDragPath(url) {
+  const u = String(url || '').trim()
+  if (!u || !u.startsWith('/static/') || dragAbsPathCache.has(u)) return
+  try {
+    const res = await request.get('/media/local-path', { params: { url: u }, silent: true })
+    const abs = res?.abs_path || res?.data?.abs_path
+    if (abs) dragAbsPathCache.set(u, abs)
+  } catch (_) {}
+}
+
+/**
+ * dragstart：桌面端交给主进程 startDrag（真实文件，剪映/Premiere 可接，拖到文件夹 = 另存）；
+ * 网页端只塞 URL，图片走浏览器原生拖拽。
+ */
+async function onMediaDragStart(event, url, name) {
+  const u = String(url || '').trim()
+  if (!u) return
+  let abs = dragAbsPathCache.get(u)
+  if (!abs && u.startsWith('/static/')) {
+    await prefetchDragPath(u)
+    abs = dragAbsPathCache.get(u)
+  }
+  if (window.lmdDrag?.start && abs) {
+    event.preventDefault()
+    try {
+      const r = await window.lmdDrag.start(abs)
+      if (!r?.ok) ElMessage.error('拖拽失败：' + (r?.error || '未知原因'))
+    } catch (e) {
+      ElMessage.error('拖拽失败：' + (e?.message || e))
+    }
+  }
+}
+
+/** 本镜主视频的本地 /static 地址（拖拽用；没有本地路径时退回原地址） */
+function sbVideoLocalUrl(sb) {
+  const v = getSbVideo(sb && sb.id)
+  if (!v) return ''
+  const lp = String(v.local_path || '').trim()
+  if (lp) return '/static/' + lp.replace(/^\//, '')
+  return assetVideoUrl(v)
+}
+
+/* ── 背景音乐：风格描述 → ComfyUI 音频工作流 ── */
+const musicPrompt = ref('')
+const musicModel = ref('')
+const musicModels = ref([])
+const musicItems = ref([])
+const musicGenerating = ref(false)
+
+async function loadMusicModels() {
+  try {
+    const res = await musicAPI.models()
+    musicModels.value = res?.models || res?.data?.models || []
+    if (!musicModel.value && musicModels.value.length) musicModel.value = musicModels.value[0].name
+  } catch (_) {}
+}
+
+async function loadMusicItems() {
+  if (!dramaId.value) return
+  try {
+    const res = await musicAPI.list({ drama_id: dramaId.value, episode_id: currentEpisodeId.value || undefined })
+    musicItems.value = res?.items || res?.data?.items || []
+  } catch (_) {}
+}
+
+watch(currentEpisodeId, () => { loadMusicItems() })
+
+async function onGenerateMusic() {
+  const text = String(musicPrompt.value || '').trim()
+  if (!text) { ElMessage.warning('请先填写音乐风格描述'); return }
+  musicGenerating.value = true
+  try {
+    const res = await musicAPI.generate({
+      drama_id: dramaId.value,
+      episode_id: currentEpisodeId.value || undefined,
+      prompt: text,
+      model: musicModel.value || undefined,
+    })
+    const taskId = res?.task_id || res?.data?.task_id
+    if (taskId) {
+      ElMessage.success('背景音乐生成中，请稍候')
+      await pollTask(taskId, () => loadMusicItems())
+    }
+    await loadMusicItems()
+  } catch (e) {
+    ElMessage.error(e?.message || '生成失败')
+  } finally {
+    musicGenerating.value = false
+    loadMusicItems()
+  }
+}
+
+async function onDeleteMusic(item) {
+  try {
+    await ElMessageBox.confirm('删除这条背景音乐记录？', '删除确认', { type: 'warning' })
+  } catch (_) { return }
+  try {
+    await musicAPI.remove(item.id)
+    await loadMusicItems()
+  } catch (e) {
+    ElMessage.error(e?.message || '删除失败')
+  }
+}
+
 /** 优先使用本地地址，避免远程图失效。item 为 { image_url, local_path } 或字符串 url */
 function assetImageUrl(item) {
   if (!item) return ''
@@ -9323,6 +9486,7 @@ function applyRouteToStore() {
 }
 
 onMounted(async () => {
+  loadMusicModels()
   loadStoryboardPace()
   loadPipelineConcurrency()
   loadEpisodeLooks()
@@ -12033,6 +12197,14 @@ html.light .sb-narration-input :deep(.el-textarea__inner::placeholder) {
 .merge-range-label { font-weight: 600; }
 .merge-range-sep { color: #909399; }
 .merge-range-hint { color: #909399; }
+.music-hint { font-size: 12px; color: #909399; margin: 0 0 10px; line-height: 1.5; }
+.music-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.music-bar .el-textarea { width: 100%; }
+.music-item { border-top: 1px solid #ebeef5; padding: 10px 0; }
+.music-item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.music-item-prompt { flex: 1; font-size: 12px; color: #606266; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-item-error { font-size: 12px; color: #f56c6c; }
+.music-audio { width: 100%; max-width: 520px; height: 34px; }
 .video-preview-label {
   margin: 0 0 10px;
   font-size: 0.95rem;

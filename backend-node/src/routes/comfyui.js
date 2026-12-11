@@ -263,7 +263,7 @@ function routes(db, log) {
         return response.badRequest(res, `AI 配置已写入，但导入工作流失败：${err.message}`);
       }
       const modelSync = configSync.syncWorkflowModelsToConfigs(db, log, {
-        kinds: ['image', 'video', 'upscale', 'inpaint'],
+        kinds: ['image', 'video', 'upscale', 'inpaint', 'audio'],
       });
       response.success(res, {
         base_url: baseUrl,
@@ -388,7 +388,7 @@ function routes(db, log) {
         });
         // 导入后把工作流名同步进 AI 配置，否则新工作流在模型下拉里看不到
         const modelSync = configSync.syncWorkflowModelsToConfigs(db, log, {
-          kinds: ['image', 'video', 'upscale', 'inpaint'],
+          kinds: ['image', 'video', 'upscale', 'inpaint', 'audio'],
         });
         response.success(res, { ...report, model_sync: modelSync });
       } catch (err) {

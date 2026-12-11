@@ -266,13 +266,14 @@ const KIND_LABELS = {
   image: '图片',
   video: '视频',
   upscale: '超分',
-  inpaint: '局部重绘'
+  inpaint: '局部重绘',
+  audio: '音频（背景音乐）'
 }
 
 const loading = ref(false)
 const items = ref([])
 const configs = ref([])
-const kinds = ref(['image', 'video', 'upscale', 'inpaint'])
+const kinds = ref(['image', 'video', 'upscale', 'inpaint', 'audio'])
 const bindingFields = ref({})
 const kindFilter = ref('')
 const importing = ref(false)

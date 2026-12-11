@@ -522,6 +522,27 @@ function ensureAllColumns(database) {
     )`);
   } catch (_) {}
 
+  // --- music_generations（背景音乐生成：风格描述 → ComfyUI 音频工作流） ---
+  try {
+    database.exec(`CREATE TABLE IF NOT EXISTS music_generations (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      drama_id    INTEGER,
+      episode_id  INTEGER,
+      prompt      TEXT NOT NULL DEFAULT '',
+      model       TEXT,
+      status      TEXT NOT NULL DEFAULT 'processing',
+      task_id     TEXT,
+      local_path  TEXT,
+      audio_url   TEXT,
+      duration    REAL,
+      error_msg   TEXT,
+      created_at  TEXT NOT NULL DEFAULT '',
+      updated_at  TEXT NOT NULL DEFAULT '',
+      deleted_at  TEXT
+    )`);
+    database.exec('CREATE INDEX IF NOT EXISTS idx_music_gen_drama ON music_generations (drama_id, episode_id)');
+  } catch (_) {}
+
   // --- character_looks（同一角色的多套造型：按剧集切换服装） ---
   try {
     database.exec(`CREATE TABLE IF NOT EXISTS character_looks (

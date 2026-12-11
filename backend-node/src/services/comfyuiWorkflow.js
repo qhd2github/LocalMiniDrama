@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const KINDS = ['image', 'video', 'upscale', 'inpaint'];
+const KINDS = ['image', 'video', 'upscale', 'inpaint', 'audio'];
 
 /** 可绑定字段 → 中文名（前端展示 / 校验用） */
 const BINDING_FIELDS = {

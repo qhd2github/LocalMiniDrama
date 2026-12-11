@@ -294,11 +294,13 @@ describe('comfyuiWorkflow store', () => {
     assert.equal(workflow.listWorkflows(db).length, 0);
   });
 
-  it('rejects an invalid kind', () => {
+  it('接受 audio 类型（背景音乐工作流），拒绝真正非法的类型', () => {
     const db = createWorkflowDb();
-    const out = workflow.createWorkflow(db, { name: 'x', kind: 'audio', workflow: IMAGE_WORKFLOW });
-    assert.equal(out.ok, false);
-    assert.match(out.error, /kind/);
+    const ok = workflow.createWorkflow(db, { name: 'music-x', kind: 'audio', workflow: IMAGE_WORKFLOW });
+    assert.equal(ok.ok, true, ok.error);
+    const bad = workflow.createWorkflow(db, { name: 'x', kind: 'nope', workflow: IMAGE_WORKFLOW });
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /kind/);
   });
 });
 

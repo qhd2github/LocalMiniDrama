@@ -294,7 +294,7 @@ describe('comfyuiWorkflow store', () => {
     assert.equal(workflow.listWorkflows(db).length, 0);
   });
 
-  it('接受 audio 类型（背景音乐工作流），拒绝真正非法的类型', () => {
+  it('接受 audio 类型（配音工作流），拒绝真正非法的类型', () => {
     const db = createWorkflowDb();
     const ok = workflow.createWorkflow(db, { name: 'music-x', kind: 'audio', workflow: IMAGE_WORKFLOW });
     assert.equal(ok.ok, true, ok.error);

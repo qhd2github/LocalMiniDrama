@@ -267,7 +267,7 @@ const KIND_LABELS = {
   video: '视频',
   upscale: '超分',
   inpaint: '局部重绘',
-  audio: '音频（背景音乐）'
+  audio: '音频（配音）'
 }
 
 const loading = ref(false)

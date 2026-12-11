@@ -113,6 +113,46 @@ async function synthesizeWithOpenai(text, voice, apiKey, baseUrl, model, speed) 
 }
 
 /**
+ * 用 ComfyUI 的音频工作流（kind=audio）合成语音：文本注入「正向提示词」绑定。
+ * 工作流里描述的固定参数（如 Qwen3TTS 的音色 instruct）直接写在工作流 JSON 中。
+ */
+async function synthesizeWithComfyui(db, log, text, ttsConfig) {
+  const comfy = require('./comfyuiClient');
+  const workflowStore = require('./comfyuiWorkflow');
+  // 未单独填 base_url/key 时复用已有的 ComfyUI 配置
+  let config = ttsConfig;
+  if (!config.base_url) {
+    const aiConfigService = require('./aiConfigService');
+    config = (aiConfigService.listConfigs(db) || []).find(
+      (c) => String(c.provider || '').toLowerCase().includes('comfy') || String(c.api_protocol || '').toLowerCase() === 'comfyui'
+    );
+    if (!config) throw new Error('TTS 用 ComfyUI 工作流时需在配置里填 ComfyUI 的 Base URL 和 API Key');
+  }
+  const name = ttsConfig.default_model || (Array.isArray(ttsConfig.model) ? ttsConfig.model[0] : ttsConfig.model) || '';
+  const row = workflowStore.findWorkflowByName(db, name, 'audio') || workflowStore.findWorkflowByName(db, name);
+  if (!row) throw new Error(`ComfyUI 音频工作流「${name || '(未填默认模型)'}」未注册，请在「ComfyUI 工作流」里导入`);
+  const parsed = workflowStore.parseRow(row);
+  if (!parsed) throw new Error(`工作流「${name}」的 JSON 无法解析`);
+  const built = workflowStore.buildPrompt(parsed, {
+    positive: text,
+    seed: Math.floor(Math.random() * 2147483647),
+  });
+  if (!built.ok) throw new Error(built.error || '工作流参数注入失败');
+  if (!(built.applied || []).some((a) => a.field === 'positive')) {
+    throw new Error(`工作流「${name}」没有绑定「正向提示词」，文本无法注入`);
+  }
+
+  log.info('[TTS] 提交 ComfyUI 音频工作流', { workflow: row.name, config_id: config.id });
+  const submitted = await comfy.submitPrompt(config, built.prompt, {});
+  const promptId = submitted.prompt_id;
+  const entry = await comfy.waitForPrompt(config, promptId, { timeoutMs: 10 * 60 * 1000, intervalMs: 2000 });
+  const files = comfy.collectOutputFiles(entry, { kind: 'audio', outputNodes: parsed.outputNodes });
+  if (files.length === 0) throw new Error('工作流没有返回音频产物（检查输出节点是否为 SaveAudio 类）');
+  const dl = await comfy.downloadOutput(config, files[0], {});
+  return { buffer: dl.buffer, ext: (path.extname(files[0].filename) || '.flac').replace(/^\./, '') };
+}
+
+/**
  * 合成 TTS 并保存到本地文件
  * @returns {{ local_path: string, audio_url: string }}
  */
@@ -135,8 +175,13 @@ async function synthesize(db, log, { text, storyboard_id, config, storage_base, 
   const ttsModel = ttsConfig.default_model || (Array.isArray(ttsConfig.model) ? ttsConfig.model[0] : ttsConfig.model) || '';
   const finalSpeed = speed || ttsSettings.speed || 1.0;
   let audioBuffer;
+  let ext = 'mp3';
 
-  if (provider === 'minimax') {
+  if (provider.includes('comfy') || String(ttsConfig.api_protocol || '').toLowerCase() === 'comfyui') {
+    const out = await synthesizeWithComfyui(db, log, text, ttsConfig);
+    audioBuffer = out.buffer;
+    ext = out.ext;
+  } else if (provider === 'minimax') {
     audioBuffer = await synthesizeWithMinimax(
       text,
       voiceId || 'female-shaonv',
@@ -145,7 +190,6 @@ async function synthesize(db, log, { text, storyboard_id, config, storage_base, 
       ttsModel || 'speech-02-hd'
     );
   } else if (provider === 'openai' || ttsConfig.base_url) {
-    console.log('==c sxy synthesizeWithOpenai', text, voiceId, ttsConfig.api_key, ttsConfig.base_url, ttsModel, finalSpeed);
     audioBuffer = await synthesizeWithOpenai(
       text,
       voiceId || 'alloy',
@@ -155,13 +199,13 @@ async function synthesize(db, log, { text, storyboard_id, config, storage_base, 
       finalSpeed
     );
   } else {
-    throw new Error(`不支持的 TTS provider: ${provider}，目前支持 openai、minimax`);
+    throw new Error(`不支持的 TTS provider: ${provider}，目前支持 openai、minimax、comfyui`);
   }
 
   // 保存到本地
   const audioDir = path.join(storage_base, 'audio');
   if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
-  const filename = `tts_sb${storyboard_id || 'x'}_${randomUUID().slice(0, 8)}.mp3`;
+  const filename = `tts_sb${storyboard_id || 'x'}_${randomUUID().slice(0, 8)}.${ext}`;
   const filePath = path.join(audioDir, filename);
   fs.writeFileSync(filePath, audioBuffer);
   const localPath = `audio/${filename}`;

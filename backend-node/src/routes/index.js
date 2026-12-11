@@ -17,7 +17,6 @@ const tailFrameLinkRoutes = require('./storyboards_tail_link');
 const imageRoutes = require('./images');
 const videoRoutes = require('./videos');
 const videoMergeRoutes = require('./videoMerges');
-const musicRoutes = require('./music');
 const assetRoutes = require('./assets');
 const audioRoutes = require('./audio');
 const promptOverridesRoutes = require('./promptOverrides');
@@ -45,7 +44,6 @@ function setupRouter(cfg, db, log) {
   const tailFrameLink = tailFrameLinkRoutes(db, cfg, log);
   const images = imageRoutes(db, cfg, log);
   const videos = videoRoutes(db, log);
-  const music = musicRoutes(db, log, cfg);
   const videoMerges = videoMergeRoutes(db, log);
   const assets = assetRoutes(db, log);
   const audio = audioRoutes(db, log, cfg);
@@ -292,11 +290,6 @@ function setupRouter(cfg, db, log) {
   r.post('/videos/image/:image_gen_id', videos.fromImage);
   r.post('/videos/episode/:episode_id/batch', videos.episodeBatch);
   r.post('/videos/storyboard/:storyboard_id/segmented', videos.segmented);
-  // ---------- 背景音乐 ----------
-  r.get('/music/models', music.models);
-  r.get('/music', music.list);
-  r.post('/music/generate', music.generate);
-  r.delete('/music/:id', music.remove);
   r.get('/videos/storyboard/:storyboard_id/segments', videos.listSegments);
   r.post('/videos/:id/resume-poll', videos.resumePoll);
   r.get('/videos/:id', videos.get);

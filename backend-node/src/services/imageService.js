@@ -73,6 +73,50 @@ function isLastFrameType(frameType) {
   return LAST_FRAME_TYPES.has(String(frameType).toLowerCase());
 }
 
+const normCell = (v) => String(v == null ? '' : v).trim().toLowerCase();
+
+/**
+ * 跨镜构图锁：找「同剧集 + 同场景」的上一镜，若机位（景别+水平角度）也相同，就用它的尾帧当本镜首帧参考。
+ * 目的是让同场连续同机位镜头落在同一个房间、同一侧轴线、同一取景上；机位不同（正反打）时返回 null，
+ * 硬锁构图会把反打镜头掰回上一镜。
+ * shortcut: 只拿相邻一镜、不回溯更早的同机位镜头，同场景机位反复跳切时拿不到锁；需要时改成向后最多 N 镜扫描。
+ */
+function findPreviousShotLayoutLock(db, storyboardId) {
+  const cur = db
+    .prepare('SELECT id, episode_id, scene_id, storyboard_number, angle_s, shot_type FROM storyboards WHERE id = ? AND deleted_at IS NULL')
+    .get(Number(storyboardId));
+  if (!cur || !cur.scene_id || !cur.episode_id) return null;
+  const num = Number(cur.storyboard_number) || 0;
+  const prev = db
+    .prepare(
+      `SELECT id, angle_s, shot_type, last_frame_image_url, last_frame_local_path
+         FROM storyboards
+        WHERE episode_id = ? AND scene_id = ? AND deleted_at IS NULL
+          AND (COALESCE(storyboard_number, 0) < ? OR (COALESCE(storyboard_number, 0) = ? AND id < ?))
+        ORDER BY COALESCE(storyboard_number, 0) DESC, id DESC LIMIT 1`
+    )
+    .get(cur.episode_id, cur.scene_id, num, num, cur.id);
+  if (!prev) return null;
+  if (normCell(prev.angle_s) !== normCell(cur.angle_s) || normCell(prev.shot_type) !== normCell(cur.shot_type)) return null;
+  let ref = prev.last_frame_local_path || prev.last_frame_image_url || null;
+  if (!ref) {
+    const ig = db
+      .prepare(
+        `SELECT local_path, image_url FROM image_generations
+          WHERE storyboard_id = ? AND status = 'completed' AND frame_type IN ('last', 'storyboard_last')
+          ORDER BY id DESC LIMIT 1`
+      )
+      .get(prev.id);
+    if (ig) ref = ig.local_path || ig.image_url;
+  }
+  if (!ref) return null;
+  return {
+    ref,
+    label:
+      'Image 1: 跨镜构图锁（同场景同机位上一镜的尾帧）— CRITICAL: 必须保持与此图一致的房间结构、机位、人物站位与取景，只演化本镜声明的动作/表情，严禁换房间或重构画面',
+  };
+}
+
 /** 创建记录时：仅尾帧写入 use_first_frame_layout_lock；默认 1（注入首帧站位参考） */
 function resolveUseFirstFrameLayoutLock(req, frameType) {
   if (!isLastFrameType(frameType)) return null;
@@ -81,6 +125,8 @@ function resolveUseFirstFrameLayoutLock(req, frameType) {
   if (v === true || v === 1 || v === '1') return 1;
   return 1;
 }
+
+const FIRST_FRAME_TYPES = new Set(['first', 'storyboard_first']);
 
 /** 处理任务时：尾帧且未显式关闭则启用首帧站位锁 */
 function rowUseFirstFrameLayoutLock(row) {
@@ -817,6 +863,30 @@ async function processImageGeneration(db, log, imageGenId) {
         } catch (e) {
           log.warn('[图生] 尾帧首帧参考注入失败（继续）', { id: imageGenId, error: e.message });
         }
+      }
+    }
+
+    // ── 跨镜构图锁：本镜首帧沿用「同场景 + 同机位」上一镜的尾帧 ──
+    if (row.storyboard_id && FIRST_FRAME_TYPES.has(String(row.frame_type || '').toLowerCase())) {
+      try {
+        const lock = findPreviousShotLayoutLock(db, row.storyboard_id);
+        if (lock) {
+          if (!reference_image_urls || reference_image_urls.length === 0) {
+            reference_image_urls = [lock.ref];
+            reference_source = 'auto-prev-shot-last-frame (cross-shot layout lock)';
+          } else {
+            reference_image_urls = [lock.ref, ...reference_image_urls].slice(0, refLimits.total);
+            reference_source = (reference_source || 'mixed') + '+cross-shot-layout-lock';
+          }
+          reference_context_note = reference_context_note ? lock.label + '\n' + reference_context_note : lock.label;
+          log.info('[图生] 首帧注入上一镜尾帧作为跨镜构图锁', {
+            id: imageGenId,
+            lock_ref: String(lock.ref).slice(0, 80),
+            total_refs: reference_image_urls.length,
+          });
+        }
+      } catch (e) {
+        log.warn('[图生] 跨镜构图锁注入失败（继续）', { id: imageGenId, error: e.message });
       }
     }
 
@@ -1748,6 +1818,7 @@ module.exports = {
   getBackgroundsForEpisode,
   upload,
   processImageGeneration,
+  findPreviousShotLayoutLock,
   aspectRatioToSize,
   syncStoryboardCharacters,
 };

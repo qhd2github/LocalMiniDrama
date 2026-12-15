@@ -85,7 +85,7 @@ function createStoryboard(db, log, req) {
 }
 
 function updateStoryboard(db, log, id, req) {
-  const row = db.prepare('SELECT id FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(Number(id));
+  const row = db.prepare('SELECT id, universal_segment_text FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(Number(id));
   if (!row) return null;
   const allowed = ['title', 'description', 'location', 'time', 'duration', 'dialogue', 'narration', 'action', 'result', 'atmosphere', 'image_prompt', 'polished_prompt', 'video_prompt', 'scene_id', 'characters', 'composed_image', 'image_url', 'local_path', 'main_panel_idx', 'video_url', 'audio_local_path', 'narration_audio_local_path', 'status', 'shot_type', 'angle', 'angle_h', 'angle_v', 'angle_s', 'movement', 'segment_index', 'segment_title', 'creation_mode', 'universal_segment_text', 'layout_description', 'h3_prompt_override', 'first_frame_image_id', 'last_frame_image_id', 'last_frame_image_url', 'last_frame_local_path', 'link_tail_prev'];
   const updates = [];
@@ -127,6 +127,22 @@ function updateStoryboard(db, log, id, req) {
     db.prepare('DELETE FROM storyboard_props WHERE storyboard_id = ?').run(Number(id));
     const ins = db.prepare('INSERT OR IGNORE INTO storyboard_props (storyboard_id, prop_id) VALUES (?, ?)');
     for (const pid of propIds) ins.run(Number(id), Number(pid));
+  }
+  // 手工改写全能文案后，按当前参考槽位刷新快照；清空文案则清除快照
+  if (Object.prototype.hasOwnProperty.call(req || {}, 'universal_segment_text')) {
+    try {
+      const newText = req.universal_segment_text != null ? String(req.universal_segment_text).trim() : '';
+      const oldText = row.universal_segment_text != null ? String(row.universal_segment_text).trim() : '';
+      if (!newText) {
+        db.prepare('UPDATE storyboards SET universal_slot_snapshot = NULL WHERE id = ?').run(Number(id));
+      } else if (newText !== oldText) {
+        // 只有文案确实变了才刷新快照；仅仅随表单回传旧文案时保留旧快照，继续能检测槽位漂移
+        const { buildUniversalSegmentUserPromptBundle } = require('./universalSegmentPromptBundle');
+        const { writeUniversalSlotSnapshot } = require('./universalPromptBinding');
+        const built = buildUniversalSegmentUserPromptBundle(db, id, { force_without_reference_images: true }, {});
+        if (built && built.ok) writeUniversalSlotSnapshot(db, id, built.slots);
+      }
+    } catch (_) {}
   }
   log.info('Storyboard updated', { id });
   // 全能文案 / H3 覆盖 / 时长变化 → 后台重算英文提示词缓存

@@ -9,6 +9,7 @@ const promptI18n = require('../services/promptI18n');
 const angleService = require('../services/angleService');
 const { buildUniversalSegmentUserPromptBundle } = require('../services/universalSegmentPromptBundle');
 const { normalizeUniversalSegmentShotDurations } = require('../services/universalSegmentDurationNormalize');
+const { writeUniversalSlotSnapshot } = require('../services/universalPromptBinding');
 
 /** 全能提示词变化后，后台异步生成对应的英文 H3 提示词并写缓存（不阻塞接口返回） */
 function scheduleH3EnglishRefresh(db, log, storyboardId, opts = {}) {
@@ -669,6 +670,8 @@ function routes(db, log) {
           nowIso,
           sbId
         );
+        // 保存这次生成时的参考槽位快照，供视频生成前判断 @图片N 绑定是否过期
+        writeUniversalSlotSnapshot(db, sbId, built.slots);
         log.info('[分镜] generateUniversalSegmentPrompt 完成', { id: sbId, len: text.length, duration_sec: durationSec });
         scheduleH3EnglishRefresh(db, log, sbId, { duration: extInfo.durationSec });
         response.success(res, { universal_segment_text: text, duration_sec: extInfo.durationSec, duration_extended_from: extInfo.extendedFrom, duration_suggest_sec: extInfo.suggestSec || null });
@@ -735,6 +738,7 @@ function routes(db, log) {
         nowIso,
         sbId
       );
+      writeUniversalSlotSnapshot(db, sbId, built.slots);
       log.info('[分镜] generateUniversalSegmentStream 完成', { id: sbId, len: text.length, duration_sec: durationSec });
       scheduleH3EnglishRefresh(db, log, sbId, { duration: extInfo.durationSec });
       writeNd({ type: 'done', universal_segment_text: text, duration_sec: extInfo.durationSec, duration_extended_from: extInfo.extendedFrom, duration_suggest_sec: extInfo.suggestSec || null });
@@ -874,6 +878,7 @@ function routes(db, log) {
         nowIso,
         sbId
       );
+      writeUniversalSlotSnapshot(db, sbId, built.slots);
       log.info('[分镜] polishUniversalSegmentStream 完成', { id: sbId, len: text.length, duration_sec: durationSec });
       scheduleH3EnglishRefresh(db, log, sbId, { duration: extInfo.durationSec });
       writeNd({ type: 'done', universal_segment_text: text, duration_sec: extInfo.durationSec, duration_extended_from: extInfo.extendedFrom, duration_suggest_sec: extInfo.suggestSec || null });

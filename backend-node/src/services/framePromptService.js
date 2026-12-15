@@ -284,8 +284,26 @@ function loadDramaCharacterNamesForStoryboard(db, storyboardId) {
 
 function loadScene(db, sceneId) {
   if (sceneId == null) return null;
-  const row = db.prepare('SELECT id, location, time FROM scenes WHERE id = ? AND deleted_at IS NULL').get(Number(sceneId));
-  return row ? { id: row.id, location: row.location, time: row.time } : null;
+  const row = db.prepare('SELECT id, location, time, prompt FROM scenes WHERE id = ? AND deleted_at IS NULL').get(Number(sceneId));
+  return row ? { id: row.id, location: row.location, time: row.time, prompt: row.prompt || '' } : null;
+}
+
+/**
+ * 场景卡 = scenes.prompt（场景生图用的那段环境描述：陈设/材质/光向）。
+ * 但它原为「无人背景图」写的，带着「无人物」「纯粹的背景」「16:9」这类会跟分镜打架的措辞，注入前先清掉。
+ */
+function sanitizeSceneCard(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  return (
+    text
+      .replace(/(纯粹|纯)的?背景[，,、。]?/g, '')
+      .replace(/(无|不含|没有)(任何)?人物[。，,]?|画面内无人[。，,]?/g, '')
+      .replace(/\b\d{1,2}\s*[:：]\s*\d{1,2}\b[，,]?/g, '')
+      .replace(/^[，,。、\s]+/, '')
+      .slice(0, 800)
+      .trim()
+  );
 }
 
 function buildStoryboardContext(cfg, sb, scene, characterNames) {
@@ -351,6 +369,15 @@ ${ld}
   }
   if (scene) {
     parts.push(promptI18n.formatUserPrompt(cfg, 'scene_label', scene.location, scene.time));
+    // 【场景视觉锚点】把场景卡原样注入，避免每帧由模型重编房间（布局/门窗/陈设/材质/光向）
+    const sceneCard = sanitizeSceneCard(scene.prompt);
+    if (sceneCard) {
+      parts.push(
+        isEn
+          ? `【SCENE VISUAL ANCHOR — the room is FIXED: same layout, same wall/door/window positions, same furniture placement and materials, same light direction. This block describes the ENVIRONMENT ONLY and does not mean the shot is empty (people are defined by the character and action sections). Never redesign the room】\n${sceneCard}`
+          : `【场景视觉锚点 — 环境硬锁：必须沿用同一空间布局、门窗/墙体位置、家具陈设、材质与光线方向；本段只描述环境，不代表本镜没有人（人物见角色与动作部分）；严禁重新设计房间】\n${sceneCard}`
+      );
+    }
   } else if (sb.location || sb.time) {
     parts.push(promptI18n.formatUserPrompt(cfg, 'scene_label', sb.location || '', sb.time || ''));
   }
@@ -640,6 +667,8 @@ module.exports = {
   loadStoryboardCharacterNames,
   loadDramaCharacterNamesForStoryboard,
   loadScene,
+  sanitizeSceneCard,
+  buildStoryboardContext,
   buildCharacterAnchorText,
   getFramePrompts: (db, storyboardId) => storyboardService.getFramePrompts(db, storyboardId),
   generateSingleFrameExported: generateSingleFrame,

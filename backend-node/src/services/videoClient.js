@@ -4479,12 +4479,17 @@ async function refreshH3EnglishCache(db, log, storyboardId, opts = {}) {
   });
   const cached = readH3PromptCache(db, storyboardId);
   if (cached && cached.hash === hash) return cached;
+  let subjectDefinitions = '';
+  try {
+    subjectDefinitions = String(JSON.parse(preview.json || '{}').subject_definitions || '');
+  } catch (_) {}
   const rewritten = await rewriteH3BodyEnglish(db, log, {
     draftBody: preview.body_auto,
     draftSound: preview.sound_auto,
     durationSec: preview.duration_sec || opts.duration,
     emptyScene: preview.empty_scene,
     outdoor: preview.outdoor,
+    subjectDefinitions,
   });
   if (!rewritten) return null;
   const assembled = assembleH3Prompt(preview, rewritten);
@@ -4526,12 +4531,19 @@ async function resolveH3EnglishSubmitted(db, log, opts = {}) {
   });
   const cached = readH3PromptCache(db, opts.storyboard_id);
   if (cached && cached.hash === hash) return cached.submitted;
+  let subjectDefinitions = String(opts.subjectDefinitions || '');
+  if (!subjectDefinitions && opts.mode === 'Ref2VA' && opts.canonical) {
+    try {
+      subjectDefinitions = String(JSON.parse(opts.canonical).subject_definitions || '');
+    } catch (_) {}
+  }
   const rewritten = await rewriteH3BodyEnglish(db, log, {
     draftBody: opts.draftBody,
     draftSound: opts.draftSound,
     durationSec: opts.durationSec,
     emptyScene: opts.emptyScene,
     outdoor: opts.outdoor,
+    subjectDefinitions,
   });
   if (!rewritten) return null;
   const assembled = assembleH3Prompt(
@@ -4735,6 +4747,34 @@ function hasTextModel(db) {
 }
 
 /**
+ * 英文化模型有时会擅自引入 <Subject N>（编号与 subject_definitions 不一致，造成人物互换）。
+ * 只允许草稿里本来就存在的 <Subject N>（如台词说话人）；
+ * 把 "<Subject N> from <Picture M>" 这种错配修回 <Picture M>，其余未授权的新增判失败并回退中文稿。
+ */
+function repairH3SubjectRefs(draftBody, rewrittenBody) {
+  const allowed = new Set(
+    [...String(draftBody || '').matchAll(/<Subject\s+(\d+)>/g)].map((m) => m[1])
+  );
+  let repaired = 0;
+  const body = String(rewrittenBody || '').replace(
+    /<Subject\s+(\d+)>\s+from\s+(<Picture\s+\d+>)/gi,
+    (m, n, pic) => {
+      if (allowed.has(n)) return m;
+      repaired += 1;
+      return pic;
+    }
+  );
+  const bad = [
+    ...new Set(
+      [...body.matchAll(/<Subject\s+(\d+)>/g)]
+        .map((m) => m[1])
+        .filter((n) => !allowed.has(n))
+    ),
+  ];
+  return { body, bad, repaired };
+}
+
+/**
  * 用文本模型把 H3 提示词的正文与 soundscape 重写成官方英文。
  * 只负责这两段；标签/时间戳/说话人/台词由调用方（代码）保证。
  * @returns {Promise<{body:string, soundscape:string} | null>}
@@ -4756,7 +4796,10 @@ async function rewriteH3BodyEnglish(db, log, opts = {}) {
     'TASK: rewrite an H3 video prompt body into official English prose.',
     `DURATION_SECONDS: ${durationSec}`,
     'HARD RULES (violating any rule makes the output unusable):',
-    '- Keep every reference label exactly as given: <Subject N>, <Picture N>. Do not add, remove, renumber or translate them.',
+    '- Keep every reference label exactly as given: <Subject N>, <Picture N>. Do not add, remove, renumber or translate them. Do not introduce any <Subject N> label that did not already appear in CURRENT DRAFT.',
+    '- Reference mapping (from subject_definitions; use it only to keep names right, NEVER invent or renumber a <Subject N>):',
+    String(opts.subjectDefinitions || '').trim().slice(0, 3000)
+      || '(no <Subject N> definitions in this mode: do not write any <Subject N> label in the body)',
     '- Keep the shot markers exactly as given: "[Shot 1]" for the first shot without a timestamp; later shots keep their original "[Shot N] At MM:SS.mmm," values character-for-character. Same shot count, same times.',
     '- Dialogue: preserve the quoted content verbatim inside <d>[Chinese] ...</d> (never translate it). Keep the speaker IDs (S1), (S2) and the wording "says" / "says in an off-screen voiceover". Never invent dialogue.',
     '- Camera motion must use the official vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise - optionally with "with small amplitude"/"with large amplitude" and "at slow speed"/"at fast speed". Do not guess directions that the draft does not state.',
@@ -4809,8 +4852,18 @@ ${opts.draftMusic}` : null,
     if (log && log.warn) log.warn('[H3] 英文化未返回可解析 JSON，回退中文提示词');
     return null;
   }
+  const fixed = repairH3SubjectRefs(draftBody, String(parsed.body).trim());
+  if (fixed.repaired > 0 && log && log.info) {
+    log.info('[H3] 英文化修正了未授权的 <Subject N> 引用', { repaired: fixed.repaired });
+  }
+  if (fixed.bad.length > 0) {
+    if (log && log.warn) {
+      log.warn('[H3] 英文化输出包含未授权的 <Subject N>，回退中文提示词', { subject: fixed.bad });
+    }
+    return null;
+  }
   return {
-    body: String(parsed.body).trim(),
+    body: fixed.body,
     soundscape: String(parsed.soundscape || '').trim() || h3U.defaultSoundscape(false, { outdoor: opts.outdoor }),
     music: String(parsed.music || '').trim(),
   };
@@ -4830,6 +4883,10 @@ async function rewriteH3PromptEnglish(db, log, opts = {}) {
     log
   );
   if (!preview.ok) return { ok: false, error: preview.error || '生成 H3 提示词失败' };
+  let subjectDefinitions = '';
+  try {
+    subjectDefinitions = String(JSON.parse(preview.json || '{}').subject_definitions || '');
+  } catch (_) {}
   const rewritten = await rewriteH3BodyEnglish(db, log, {
     draftBody: preview.body_auto || preview.prompt,
     draftSound: preview.sound_auto || '',
@@ -4837,6 +4894,7 @@ async function rewriteH3PromptEnglish(db, log, opts = {}) {
     durationSec: Number(opts.duration) > 0 ? Number(opts.duration) : 5,
     emptyScene: preview.empty_scene,
     outdoor: preview.outdoor,
+    subjectDefinitions,
   });
   if (!rewritten) return { ok: false, error: '英文重写失败（检查文本模型配置）' };
   return { ok: true, ...assembleH3Prompt(preview, rewritten), english: true };
@@ -6309,6 +6367,7 @@ module.exports = {
   clearStaleRefSlots,
   buildH3PromptPreview,
   assembleH3Prompt,
+  repairH3SubjectRefs,
   rewriteH3PromptEnglish,
   refreshH3EnglishCache,
   clearH3PromptCache,

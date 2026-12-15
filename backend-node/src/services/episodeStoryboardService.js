@@ -459,23 +459,21 @@ function deriveStoryboardFieldsFromAi(sb, style, videoRatio, opts = {}) {
   const propIds = Array.isArray(sb.props) ? sb.props.map(Number).filter(Number.isFinite) : [];
   let universalSegmentText = '';
   if (sb.universal_segment_text != null && String(sb.universal_segment_text).trim()) {
-    universalSegmentText = String(sb.universal_segment_text).trim().replace(/\r?\n/g, ' ');
+    // 多子分镜段落格式依赖换行（H3 转换按行解析「分镜k： T秒:」/「音效：」/「配乐：」）。
+    // 以前这里把换行压成空格，会让 H3 解析退化成一个镜头都识别不到，整段描述丢失。
+    universalSegmentText = require('./universalOmniMultiBeatFormat').normalizeUniversalSegmentTextNewlines(
+      sb.universal_segment_text
+    );
   }
   if (universalOmni && !universalSegmentText) {
-    universalSegmentText = buildFallbackUniversalSeedanceLine(
+    // 兜底也必须遵守现行多子分镜段落格式（旧的 SoulLens 单行 @人物N 已废弃，H3 无法解析）
+    universalSegmentText = require('./universalOmniMultiBeatFormat').buildFallbackUniversalMultiBeatText(
       sb,
       {
-        shotNumber,
         durationSec,
-        shotType,
-        movement,
-        angle,
         action,
         dialogue,
         result,
-        emotion,
-        lightingStyle,
-        depthOfField,
       },
       style
     );

@@ -755,6 +755,31 @@ async function processVideoGeneration(db, log, videoGenId) {
       } catch (_) {}
     }
     const rowForAspect = { ...row, aspect_ratio: aspectForVideo || row.aspect_ratio };
+    // 全能模式：提交前校验 @图片N 绑定是否与当前参考槽位一致，避免角色/道具错位后仍白白生成
+    try {
+      if (row.storyboard_id) {
+        const sbMode = db.prepare('SELECT creation_mode FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(Number(row.storyboard_id));
+        if (sbMode && sbMode.creation_mode === 'universal' && /@\s*图\s*片\s*\d/.test(String(row.prompt || ''))) {
+          const { validateUniversalPromptBindings } = require('./universalPromptBinding');
+          const bindCheck = validateUniversalPromptBindings(db, Number(row.storyboard_id), String(row.prompt || ''), {
+            persistSnapshot: true,
+          });
+          if (bindCheck && bindCheck.ok === false) {
+            const msg = `全能提示词参考图绑定有误：${(bindCheck.errors || []).join('；')}。请在分镜编辑器里重新「生成/润色全能提示词」后再生成视频。`;
+            setVideoGenFailed(db, videoGenId, msg, now);
+            if (row.task_id) taskService.updateTaskError(db, row.task_id, msg);
+            log.warn('Video generation rejected: universal prompt binding mismatch', {
+              videoGenId,
+              storyboard_id: row.storyboard_id,
+              errors: bindCheck.errors,
+            });
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      log.warn('校验全能提示词参考图绑定失败（跳过校验继续生成）', { videoGenId, error: e.message });
+    }
     const hasOmniRefs = !!(reference_urls && reference_urls.length > 0);
     // DashScope 各模型分支读帧/读参考图互不相交（kf2v/i2v 只读帧，vace/r2v 只读参考图），
     // 传统模式下参考图列表就是分镜主图本身，不能因参考图非空而丢掉首帧/尾帧。

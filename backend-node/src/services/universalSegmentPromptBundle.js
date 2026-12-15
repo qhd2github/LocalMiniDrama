@@ -218,10 +218,11 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   }
 
   const slots = [];
-  const pushSlot = (kind, summary) => {
+  const pushSlot = (kind, summary, refKey) => {
     const num = slots.length + 1;
     const brief = String(summary || '').trim() || kind;
-    slots.push({ num, tag: `@图片${num}`, kind, summary: brief });
+    // refKey 是稳定的槽位身份（与具体图片 URL 无关）：用于校验「提示词生成后参考槽位是否被改动」。
+    slots.push({ num, tag: `@图片${num}`, kind, summary: brief, refKey: refKey || kind });
   };
   // 衔接首帧（上一镜视频末帧）：由 /storyboards/:id/link-tail-frame 建档并写进 first_frame_image_id。
   // 排在最前（@图片1）：ref2va 里 Picture 1 权重最高，也不会被 max_reference_images 截断丢掉。
@@ -238,12 +239,12 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       bridgeFrameRow = null;
     }
     if (hasMediaRef(bridgeFrameRow)) {
-      pushSlot('衔接首帧', '上一镜视频末帧（仅用于起幅衔接）');
+      pushSlot('衔接首帧', '上一镜视频末帧（仅用于起幅衔接）', 'bridge');
       hasBridgeFrame = true;
     }
   }
   if (sceneRow && hasMediaRef(sceneRow)) {
-    pushSlot('场景', String(sceneRow.location || '').trim() || '场景环境');
+    pushSlot('场景', String(sceneRow.location || '').trim() || '场景环境', `scene:${sb.scene_id}`);
   }
   for (const ent of charOrderEntries) {
     let row = null;
@@ -258,11 +259,11 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     }
     if (!hasMediaRef(row)) continue;
     const cn = String(row.name || ent.nameHint || '角色').trim();
-    pushSlot('角色', cn);
+    pushSlot('角色', cn, `character:${ent.key}`);
   }
   for (const pr of propRows) {
     if (!hasMediaRef(pr)) continue;
-    pushSlot('道具', String(pr.name || '道具').trim());
+    pushSlot('道具', String(pr.name || '道具').trim(), `prop:${pr.id}`);
   }
 
 
@@ -596,6 +597,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   return {
     ok: true,
     userPrompt,
+    slots,
     durationLabel,
     durationSec,
     sbId,

@@ -9,6 +9,7 @@
 function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   const bodyIn = reqBody && typeof reqBody === 'object' ? reqBody : {};
   const forceWithoutReferenceImages = !!bodyIn.force_without_reference_images;
+  const { getOffscreenSlotTags } = require('../utils/universalPromptRefRepair');
 
   const sb = db.prepare(
     `SELECT id, episode_id, storyboard_number, scene_id, title, description, location, time,
@@ -320,20 +321,57 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   const propDetailBlock = propDetailLines.length
     ? ['PROP_DETAIL（道具外观台账；用到该道具的子分镜必须写出这些外观细节）:', ...propDetailLines].join('\n')
     : '';
+  // 空间合同：道具/家具/人物的画面位置。以前只给首尾帧图像用，全能文案与视频完全不知道，导致换片段道具就跑位。
+  const layoutText = String(fv('layout_description') || '').replace(/\s+/g, ' ').trim();
+  // 画外角色/道具不能强制入画。先从空间合同识别，再据此过滤必需参考槽位。
+  const offscreenSlotTags = getOffscreenSlotTags(layoutText, slots);
+  const isInFrameSlot = (s) => !offscreenSlotTags.has(s.tag);
+  const requiredSceneSlots = slots.filter((s) => s.kind === '场景' && isInFrameSlot(s));
+  const requiredCharacterSlots = slots.filter((s) => s.kind === '角色' && isInFrameSlot(s));
+  const requiredPropSlots = slots.filter((s) => s.kind === '道具' && isInFrameSlot(s));
+  const requiredRefBlock = (requiredSceneSlots.length || requiredCharacterSlots.length || requiredPropSlots.length)
+    ? [
+        'REQUIRED_REFERENCE_SLOTS（硬性校验；仅限本镜画面内的角色/道具。保存前若漏写会被自动补齐；不要让 H3 把画面内参考降级为 weak_reference）:',
+        requiredSceneSlots.length
+          ? `- 环境背景（全程保持可见，正文中应体现其空间光影）: ${requiredSceneSlots.map((s) => `${s.tag} = 「${s.summary}」`).join('；')}`
+          : null,
+        requiredCharacterSlots.length
+          ? `- 角色（必须出现在某个「分镜k」正文中）: ${requiredCharacterSlots.map((s) => `${s.tag} = 「${s.summary}」`).join('；')}`
+          : null,
+        requiredPropSlots.length
+          ? `- 道具（必须出现在某个「分镜k」正文中；上一镜已持有/LAYOUT_CONTRACT 写持有状态的必须继续写持有）: ${requiredPropSlots.map((s) => `${s.tag} = 「${s.summary}」`).join('；')}`
+          : null,
+      ].filter(Boolean).join('\n')
+    : '';
   const prevUniversalBlock = prevUniversalSegment
     ? ['PREV_UNIVERSAL_SEGMENT（上一镜已提交给视频模型的全能文案；本镜必须从它结尾的画面状态接续）:', prevUniversalSegment].join('\n')
     : '';
-  // 空间合同：道具/家具/人物的画面位置。以前只给首尾帧图像用，全能文案与视频完全不知道，导致换片段道具就跑位。
-  const layoutText = String(fv('layout_description') || '').replace(/\s+/g, ' ').trim();
+  const offscreenSlots = slots.filter((s) => offscreenSlotTags.has(s.tag));
+  const offscreenRefBlock = offscreenSlots.length
+    ? [
+        'OFFSCREEN_REFERENCES（本镜明确在画外；不得写进分镜正文，也不要在画面中出现）:',
+        ...offscreenSlots.map((s) => `- ${s.tag} = ${s.kind}「${s.summary}」`),
+        '- 这些参考图只用于理解接力状态与外观；不要因为它们在 IMAGE_SLOT_MAP 或参考图里，就把它们写进镜头或画进画面。',
+        '- 如果续拍需要，必须在本镜正文里写出明确的入画动作后才能出现。',
+      ].join('\n')
+    : '';
   const layoutContractBlock = layoutText
     ? [
-        'LAYOUT_CONTRACT（空间合同·最高优先级：下列道具/家具/人物在画面中的位置，成片必须逐字沿用，不得自行挪动或换边）:',
+        'LAYOUT_CONTRACT（空间合同·下列道具/家具/人物在画面中的位置；若本镜有 @图片1 实际画面，则过时的左右站位以 @图片1 为准，见 BRIDGE_FRAME_OVERRIDE）:',
         layoutText.slice(0, 600),
+      ].join('\n')
+    : '';
+  const bridgeLayoutOverrideBlock = hasBridgeFrame
+    ? [
+        'BRIDGE_FRAME_OVERRIDE（仅当有 @图片1 时生效，优先级高于过时的文字站位）:',
+        '- @图片1 是实际交接画面：人物与主要道具的左/中/右、前后关系以它为准；LAYOUT_CONTRACT 与当前分镜字段中的旧站位只是参考。',
+        '- 不要写与 @图片1 冲突的绝对左右站位；直接写「延续 @图片1 的站位」，除非本镜动作明确写出了可见的转身、走动或换位。',
+        '- @图片1 只用于机位侧、构图、光影方向与站位；其中风格化的金光、光晕、镜头光斑或粒子效果不得继承，除非本镜正文明确要求。',
       ].join('\n')
     : '';
   const continuityRuleBlock = [
     'CONTINUITY_AND_WARDROBE_RULE（硬性要求）:',
-    '- 位置：LAYOUT_CONTRACT 里写明的道具/家具/人物位置必须逐字沿用；同一集同一场景内，同一道具的位置不得改变（除非剧本要求移动，且必须在正文写出移动过程）。',
+    '- 位置：LAYOUT_CONTRACT 里写明的道具/家具/人物位置必须逐字沿用；但若本镜有 @图片1 实际交接画面，过时的文字左右站位以 @图片1 为准。同一集同一场景内，同一道具的位置不得改变（除非剧本要求移动，且必须在正文写出移动过程）。',
     '- 位置：文案里指道具时必须同时给出位置（如「你左前方地面、距榻沿一臂的灰陶炭盆」），禁止只写「炭盆」；不得使用「旁边 / 一类」这类模糊方位。',
     '- 承接：若 PREV_UNIVERSAL_SEGMENT 非空，第一个子分镜必须接续上一镜结尾的同一空间、同一站位与同一姿势；除非本镜 LOCATION 与上一镜不同，否则禁止「切至新场景」式开场。可按本镜机位重新起幅，但不得无故改变场景布局、人物站位关系或跳轴。',
     hasBridgeFrame
@@ -601,7 +639,10 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     charBindingBlock,
     wardrobeBlock || null,
     propDetailBlock || null,
+    requiredRefBlock || null,
+    offscreenRefBlock || null,
     layoutContractBlock || null,
+    bridgeLayoutOverrideBlock || null,
     prevUniversalBlock || null,
     continuityRuleBlock,
     styleHintBlock,
@@ -626,6 +667,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     actionClauseCount,
     durationLabel,
     durationSec,
+    offscreenSlotTags: Array.from(offscreenSlotTags),
     sbId,
     episodeId: Number(sb.episode_id) || 0,
     storyboardNumber: Number(sb.storyboard_number) || 0,

@@ -6,14 +6,19 @@ test('中文分镜生成提示词：台词只在引号内出现一次，动作/�
   const system = promptI18n.getStoryboardSystemPrompt({ app: { language: 'zh' } });
   const suffix = promptI18n.getStoryboardUserPromptSuffix({ app: { language: 'zh' } }, null);
   const spec = promptI18n.getUniversalOmniMultiBeatFormatSpec({ language: 'zh' });
-  for (const text of [system, suffix, spec]) {
-    assert.match(text, /(?:台词(?:原词)?只出现一次|台词只在引号内出现一次)/);
-    assert.match(text, /话音收尾时/);
-    assert.match(text, /说到后半句时/);
-    assert.match(text, /念到最后一个字时/);
-  }
-  assert.match(system, /动作、表演、运镜、音效描述/);
+  assert.match(system, /台词只出现一次/);
+  assert.match(system, /台词原文只在 dialogue 出现，其他字段不复述/);
+  assert.match(system, /话音收尾时、句尾停顿处/);
   assert.match(system, /sound_effect/);
+  assert.match(suffix, /台词原词不复述（硬性）/);
+  assert.match(suffix, /同一句台词只在 dialogue 出现一次/);
+  assert.match(suffix, /话音收尾时/);
+  assert.match(suffix, /说到后半句时/);
+  assert.match(suffix, /念到最后一个字时/);
+  assert.match(spec, /台词只出现一次/);
+  assert.match(spec, /话音收尾时/);
+  assert.match(spec, /说到后半句时/);
+  assert.match(spec, /念到最后一个字时/);
 });
 
 test('英文分镜生成提示词：不得在动作/音效中复述台词', () => {
@@ -92,6 +97,6 @@ test('全能提示词生成/润色会参考分镜拆解提示词里的规则，�
 test('没有自定义分镜提示词时，全能提示词默认参考内置分镜规则', () => {
   const base = promptI18n.getUniversalOmniSegmentPrompt();
   assert.match(base, /\[PROJECT STORYBOARD RULES — REFERENCE\]/);
-  assert.match(base, /【分镜拆解原则】/);
-  assert.match(base, /台词原词只出现一次/);
+  assert.match(base, /【核心规则】/);
+  assert.match(base, /台词只出现一次/);
 });

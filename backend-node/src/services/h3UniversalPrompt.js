@@ -166,9 +166,9 @@ function remapPictureIndexes(text, mapper) {
       const from = Number(n);
       const to = Number(mapper(from));
       if (!Number.isFinite(to) || to < 1) return m;
-      return `@图片 ${to} `;
+      return `@图片\uE000${to}\uE000`;
     })
-    .replace(/@\s*图\s*片\s* (\d+) /g, (m, n) => `@图片${n}`);
+    .replace(/@\s*图\s*片\s*\uE000(\d+)\uE000/g, (m, n) => `@图片${n}`);
 }
 
 function replacePictureRefs(text, refCount, warnings) {
@@ -509,6 +509,13 @@ function toH3PromptJson(text, opts = {}) {
   const names = Array.isArray(opts.refNames) ? opts.refNames : [];
   // 外观锚点：与 roles/names 同序；参考图是三视图时脸部像素极少，必须靠文字锁年龄/发色/胡须
   const appearance = Array.isArray(opts.refAppearance) ? opts.refAppearance : [];
+  // 本镜明确画外的角色/道具（0-based 索引）：参考图仍随请求传入，但必须明确禁止渲染，
+  // 否则空间合同写「画外」、参考图里有人，视频模型会把画外人物又拉进画面。
+  const offscreenIndexes = new Set();
+  for (const rawIdx of (Array.isArray(opts.offscreenIndexes) ? opts.offscreenIndexes : [])) {
+    const idx = Number(rawIdx);
+    if (Number.isFinite(idx) && idx >= 0 && idx < roles.length) offscreenIndexes.add(idx);
+  }
 
   const indexes = Array.from(raw.matchAll(/@\s*图\s*片\s*(\d+)/g)).map((m) => Number(m[1]));
   const maxIndex = indexes.length ? Math.max(...indexes) : 0;
@@ -555,16 +562,20 @@ function toH3PromptJson(text, opts = {}) {
     const n = i + 1;
     const name = String(names[i] || '').trim();
     const who = name ? ` (${name})` : '';
+    if (offscreenIndexes.has(i)) {
+      const what = role === 'prop' ? 'object' : role === 'character' ? 'person' : 'reference';
+      return `<Picture ${n}> is an OFF-SCREEN reference${who} for this shot: this ${what} is NOT visible in the frame - do not render it, do not place it in the composition, and do not let it change the blocking of the visible subjects. Use this picture only for continuity/appearance if the shot text explicitly says it enters the frame.`;
+    }
     if (dupOf[i]) {
       return `<Picture ${n}> is another reference still of <Subject ${dupOf[i]}>${who} - the same person (same face, age, hair, build and costume), not an extra character.`;
     }
     if (role === 'bridge') {
       // 上一镜画面（优先成片末帧，否则分镜图）只作布局/站位/光影参考，不再硬锁首帧；
       // 仍声明人物外貌以角色参考图为准：上一镜可能已经把人物画错，不能镜子式继承。
-      return `<Picture ${n}> is the previous shot's layout reference (the last frame of its video when available, otherwise its storyboard image): use it as the PRIMARY continuity reference for the set layout, lighting direction, camera side, subject blocking and where props stand. Do NOT freeze, copy or re-stage this frame; start the new shot naturally and continue the action. Never use this picture for a character's appearance; if any person in this frame differs from that character's reference picture (age, hair colour, facial hair, build), the reference picture wins - match the person to it. If this frame contains a person or a body part (for example a hand holding a prop), it belongs to the same listed character: never turn it into an additional person or a second copy of any character. If a later environment picture shows a movable prop in a different shape or place, this layout reference and the prop's own reference win.`;
+      return `<Picture ${n}> is the previous shot's layout reference (the last frame of its video when available, otherwise its storyboard image): use it as the PRIMARY continuity reference for the set layout, lighting direction, camera side, subject blocking and where props stand. Do NOT freeze, copy or re-stage this frame; start the new shot naturally and continue the action. Never use this picture for a character's appearance; if any person in this frame differs from that character's reference picture (age, hair colour, facial hair, build), the reference picture wins - match the person to it. If this frame contains a person or a body part (for example a hand holding a prop), it belongs to the same listed character: never turn it into an additional person or a second copy of any character. If a later environment picture shows a movable prop in a different shape or place, this layout reference and the prop's own reference win. If screen-left/right positions in the shot text conflict with this frame, this frame's blocking wins unless the shot text explicitly describes a visible move that changes sides. Use only the lighting direction and color temperature from this frame; do not copy stylized golden glow, aura, lens flare or particle effects from it unless the shot text explicitly requires them.`;
     }
     if (role === 'environment') {
-      return `<Subject ${n}> is the environment/location in <Picture ${n}>${who}: use it for architecture, fixed furnishings, materials, lighting and atmosphere. The environment must stay visible as the background of every shot: never replace it with a plain white, solid-color or studio backdrop.${timeSentence ? ' ' + timeSentence : ''} This picture is NOT the source for movable props that have their own reference pictures: if it shows such a prop in a different form or place (for example a hanging bell when the prop reference is a ground-standing bell), ignore that copy completely; the prop reference wins for shape, material and colour, and the layout reference wins for where the prop stands.`;
+      return `<Subject ${n}> is the environment/location in <Picture ${n}>${who}: use it for architecture, fixed furnishings, materials, lighting and atmosphere. The environment must stay visible as the background of every shot, including the final frame: never replace it with a plain white, solid-color or studio backdrop and never fade it to white or black.${timeSentence ? ' ' + timeSentence : ''} This picture is NOT the source for movable props that have their own reference pictures: if it shows such a prop in a different form or place (for example a hanging bell when the prop reference is a ground-standing bell), ignore that copy completely; the prop reference wins for shape, material and colour, and the layout reference wins for where the prop stands.`;
     }
     if (role === 'prop') {
       return `<Subject ${n}> is the object in <Picture ${n}>${who}; keep its shape, material, colour and details consistent.`;
@@ -576,12 +587,20 @@ function toH3PromptJson(text, opts = {}) {
   const retentionAnalysis = roles.map((role, i) => {
     if (dupOf[i]) return '';
     const n = i + 1;
+    if (offscreenIndexes.has(i)) {
+      return `<Picture ${n}> (off-screen, not visible in this shot): weak_reference - do not render this subject in the frame; use it only if the shot text explicitly brings it into view.`;
+    }
     const shotHits = shotLines
       .filter((line) => new RegExp(`<(?:Subject|Picture)\\s+${n}>`).test(line))
       .map((line) => (line.match(/^\[Shot (\d+)\]/) || [])[1])
       .filter(Boolean);
-    const where = shotHits.length ? `appears in ${shotHits.map((s) => `[Shot ${s}]`).join(', ')}` : 'not referenced in the shot text';
-    const marker = shotHits.length ? 'fully_preserved' : 'weak_reference';
+    const alwaysKeep = role === 'environment';
+    const where = shotHits.length
+      ? `appears in ${shotHits.map((s) => `[Shot ${s}]`).join(', ')}`
+      : role === 'environment'
+        ? 'always present as the background'
+        : 'not referenced in the shot text';
+    const marker = shotHits.length || alwaysKeep ? 'fully_preserved' : 'weak_reference';
     if (role === 'bridge') {
       return `<Picture ${n}> (layout reference): fully_preserved - the set layout, lighting direction, camera side, subject blocking and prop placement of <Picture ${n}> are used as the primary continuity reference; never copy the frame.`;
     }
@@ -607,7 +626,10 @@ function toH3PromptJson(text, opts = {}) {
   const dupNote = dupOf.some((x) => x > 0)
     ? ' Extra pictures of the same subjects are provided: they show the SAME person, never additional characters.'
     : '';
-  const summaryBase = `[${taskType}] The target video is a ${durationSec}-second clip composed of ${parsed.shots.length || 1} shot(s), generated from ${refCount} reference picture(s): ${subjectList}.${dupNote} Keep every subject consistent with its reference picture; no extra characters and no style drift.${timeSentence ? ' ' + timeSentence : ''} When a prop has its own reference picture, that prop reference wins for its shape, material and colour over any copy in an environment or layout picture, while the layout reference wins for where the prop stands. Show exactly one instance of each listed character: never duplicate or clone a character, even when continuing an action or when a prop is shown in the layout reference. Reference pictures that are character sheets / grids are references only: use them for appearance, never render their layout, panels or backdrop.`;
+  const offscreenNote = offscreenIndexes.size
+    ? ' Reference pictures labelled OFF-SCREEN are not visible in this shot: never render them in the frame and never let them change the blocking of the visible subjects.'
+    : '';
+  const summaryBase = `[${taskType}] The target video is a ${durationSec}-second clip composed of ${parsed.shots.length || 1} shot(s), generated from ${refCount} reference picture(s): ${subjectList}.${dupNote} Keep every subject consistent with its reference picture; no extra characters and no style drift.${timeSentence ? ' ' + timeSentence : ''} When a prop has its own reference picture, that prop reference wins for its shape, material and colour over any copy in an environment or layout picture, while the layout reference wins for where the prop stands. Show exactly one instance of each listed character: never duplicate or clone a character, even when continuing an action or when a prop is shown in the layout reference. Reference pictures that are character sheets / grids are references only: use them for appearance, never render their layout, panels or backdrop.${offscreenNote}`;
   // 有参考视频（上一镜整段）时：明确要求沿用参考视频的布景/道具/光线/人物，并从它的结尾继续，
   // 而不是按文案重新搭一遍场景（这是「参考图仍会有细节差异」的主要来源）。
   const summary = opts.hasRefVideo
@@ -615,7 +637,19 @@ function toH3PromptJson(text, opts = {}) {
     : summaryBase;
 
   const styleSentence = buildStyleSentence(parsed.styleRaw, opts.styleEn);
-  const description = [styleSentence, timeSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', translateMetaInstructions(parsed.extras.join(' '), { multiShot: parsed.shots.length > 1 }), ...shotLines]
+  const environmentSentence = roles
+    .map((role, i) => (role === 'environment' && !opts.emptyScene
+      ? `The environment in <Picture ${i + 1}>${names[i] ? ` (${names[i]})` : ''} must stay visible behind the action for the entire clip, including the final frame; do not fade it to white, black, or replace it with a solid-color or studio backdrop.`
+      : ''))
+    .filter(Boolean)
+    .join(' ');
+  const offscreenLabels = Array.from(offscreenIndexes)
+    .map((i) => names[i] ? String(names[i]) : `<Picture ${i + 1}>`)
+    .filter(Boolean);
+  const offscreenSentence = offscreenLabels.length
+    ? `Keep the following off-screen references completely out of the frame in this shot: ${offscreenLabels.join(', ')}. They are continuity references only and must not be rendered or allowed to alter the blocking of the visible subjects.`
+    : '';
+  const description = [styleSentence, environmentSentence, offscreenSentence, timeSentence, opts.emptyScene ? EMPTY_SCENE_EN : '', translateMetaInstructions(parsed.extras.join(' '), { multiShot: parsed.shots.length > 1 }), ...shotLines]
     .filter(Boolean)
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')

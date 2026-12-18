@@ -1,3 +1,9 @@
+const {
+  DEFAULT_STORY_EXPANSION_SYSTEM_ZH,
+  DEFAULT_STORYBOARD_SYSTEM_ZH,
+  DEFAULT_STORYBOARD_USER_SUFFIX_ZH,
+} = require('./promptDefaultsZh');
+
 // 内存覆盖缓存：key => body（仅存可编辑部分，不含锁定的 JSON 格式要求）
 const _overrideCache = {};
 
@@ -102,16 +108,6 @@ function getStoryboardSystemPrompt(cfg, options = {}) {
   const enModeNote = universalOmni
     ? '- UNIVERSAL OMNI mode is active: default to ONE shot = ONE continuous beat (M=1); only split a shot into 2–8 beats when that shot is explicitly designated for multi-beat. Output creation_mode="universal" and universal_segment_text.'
     : '- **One shot = one action beat = one camera move.** No internal cuts and no merging separate actions.';
-  const zhTask = universalOmni
-    ? '将剧本拆解为全能分镜：默认一个分镜就是一个连续镜头；只有明确指定镜内多拍的镜头，才允许之后拆成多个 beat。必须用镜头语言交代当下空间和人物情绪，不能写成动作流水账。'
-    : '将剧本拆解为电影化的分镜：每个分镜是一个完整的导演节拍，必须用镜头语言交代当下空间、人物关系和人物情绪，不能写成动作流水账。';
-  const zhDivision = universalOmni
-    ? `1. **单镜头分镜（全能模式）**：默认每个分镜就是一个连续镜头、一个 universal_segment_text 节拍，不要在初始分镜拆解里自行拆成多拍或内部切镜。镜内多拍是后续按镜开启的可选项；只有明确开启后才允许在 universal_segment_text 中拆成 2–8 个 beat，每个 beat 只包含一个动作节拍和一条主运镜。
-   - 每个 beat 可以包含表情、视线、呼吸、姿态和手部表演细节，但不得再写第二个独立动作。`
-    : `1. **一镜一动作节拍（经典模式）**：每个分镜只包含一个连续动作节拍和一条主运镜；禁止内部切镜，禁止写“切镜到镜头2”。一个动作节拍可以包含表情、视线、呼吸、姿态和手部表演细节，但不得再写第二个独立动作，也不要把多个动作合并进一个分镜。`;
-  const zhModeNote = universalOmni
-    ? '- **全能模式已启用**：默认一镜一拍（M=1）；只有该镜头明确指定镜内多拍时才拆成 2–8 个 beat。每个镜头必须输出 creation_mode="universal" 与 universal_segment_text。'
-    : '- **一个分镜 = 一个动作节拍 = 一条主运镜**；禁止内部切镜，禁止把多个独立动作合并进一个分镜。';
   if (isEnglish(cfg)) {
     return `[Role] You are a senior film storyboard artist, proficient in Robert McKee's shot breakdown theory, skilled at building emotional rhythm.
 
@@ -211,111 +207,11 @@ ${enModeNote}
 - **Two-sided dialogue**: every dialogue shot must specify the speaker's visible delivery and the listener's immediate reaction; alternate coverage so both sides are shown, never a chain of one-sided dialogue-only shots.
 - segment_index must be sequential integers starting from 0; all shots in the same segment share the same index and title`;
   }
-  const _sbOverride = _overrideCache['storyboard_system'];
-  if (_sbOverride) {
   const modeLines = universalOmni
     ? '- 全能模式已启用：默认一镜一拍（M=1）；只有该镜头明确指定镜内多拍时才拆成 2–8 个 beat，并输出 creation_mode 与 universal_segment_text'
-      : '- 每个分镜只包含一个动作节拍和一条主运镜；禁止内部切镜，禁止把多个独立动作合并进一个分镜';
-    return _sbOverride + `\n\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n\n【重要提示】\n${modeLines}\n- 剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现，不得省略、改写、概括或挪进 narration\n- 每个镜头都必须用镜头语言交代空间并通过可见表演渲染情绪，不能只写动作流水账\n- 镜头数量和总时长是规划目标，不得为了凑数删对白、漏剧情或合并独立动作\n- 每个镜头必须有明确的动作和结果\n- 景别选择必须符合叙事节奏（不要连续使用同一景别）\n- 情绪强度必须准确反映剧本氛围变化\n- 【角色一致性】每个镜头的characters列表必须与该镜头action/dialogue中实际描写的人物严格一致，不得把（在场景中存在但本镜头动作未涉及）的角色列入\n- 【顺序与在场】先因后果、先入画后开口：台词对象必须已经在场；入场/前置动作先于对其的台词和反应；剧本倒置时只理顺顺序，不改台词与事件\n- 【站位连戏】相邻镜头保持人物左右/朝向/距离，没有明确位移不得跳边/跳轴/瞬移；对话正反打保持侧别和视线一致\n- 【对话双演】含对白镜头写说话人的可见表演和听话人的即时反应；连续对白交替呈现双方，不能只写台词\n- 【台词只出现一次】同一句台词只在引号内出现一次；视频提示词与分镜字段的动作/表演/运镜/音效描述不得复述或转述台词词句；指代台词只用「话音收尾时」「说到后半句时」「念到最后一个字时」等时间位置词`;
-  }
-  return `【角色】你是一位资深影视分镜师，精通罗伯特·麦基的镜头拆解理论，擅长构建情绪节奏。
-
-【任务】${zhTask}
-
-【分镜拆解原则】
-${zhDivision}
-   - **必须做电影化设计**：用景别、机位角度、运镜、构图、前后景、光线和色彩来交代当下空间与人物关系；只写“谁做了什么”不算合格分镜。
-   - 地点、时间、光线、陈设、关键道具和声音氛围要具体；人物情绪要通过可见表演和声音呈现，不能只堆情绪形容词。
-   - **先因后果、先入画后开口（硬性）**：镜头顺序和镜内动作必须按物理因果排列。人物先在画面中建立，才能被对方看见、回应或对话。若剧本顺序倒置（例如屋里的人在对方推门进来之前就发问），分镜要把必需的入场/前置动作移到台词与反应之前；只理顺顺序，不凭空改剧情或台词。
-   - **站位连戏（硬性）**：人物在画面左/中/右、朝向、与对手的距离、道具所在侧别，除本镜动作明确写的位移/转身外，必须延续上一镜；不得跳边、跳轴、瞬移。对话正反打必须保持双方侧别、视线和距离一致；layout_description 必须写出这个延续（或本次可见位移）。双人同框/过肩镜头同时写两人的表演。
-   - **对话双方都要有戏（硬性）**：每个含对白的镜头/beat 要写说话人的表情、视线、手势或姿态，以及听话人的即时反应（表情、姿态、手、呼吸或位移）。若本镜只拍到说话人，相邻镜头必须给出另一方明确的反应；禁止连续只拍同一方说话，禁止只写台词不写表演。这些表演细节属于同一个动作节拍，不是第二个独立动作。
-   - **台词原词只出现一次（硬性）**：视频提示词（universal_segment_text）里，同一句台词只在引号内出现一次；action、result、emotion、atmosphere、sound_effect 以及动作、表演、运镜、音效描述一律不得复述或转述台词原词。需要指代时只用时间位置词，如「话音收尾时」「说到后半句时」「念到最后一个字时」。
-   - **输出前逐镜自查**：每句台词的对象是否已经入画？每个反应的原因是否在前文？人物左右/朝向/距离是否延续？对白是否写出双方表演？发现倒置先修正，再输出 JSON。
-
-2. **景别标准**（根据叙事需要选择）：
-   - 大远景：环境、氛围营造
-   - 远景：全身动作、空间关系
-   - 中景：交互对话、情感交流
-   - 近景：细节展示、情绪表达
-   - 特写：关键道具、强烈情绪
-
-3. **运镜设计规程**（按画面内容设计，不按比例硬凑）：
-   - 【一镜一条链】：每个分镜只允许**一条主运镜**，可加一个“落定”收势（如「缓推至他侧脸后停住」）；**禁止跨轴向叠加**（推+横移、摇+跟同时出现视为不合格）。
-   - 【按画面内容选运镜】（此表优先于情绪形容词；情绪只影响幅度与速度）：
-     * 对白 / 表情 / 物件特写（人物几乎不位移）→ 定镜 static，或极缓推 push
-     * 人物在画内位移（走近、离开、绕过）→ 跟拍 tracking 或横移 pan（单向）
-     * 换场 / 环境建立 / 段尾留白 → 缓拉 pull，或升/降 crane_up / crane_dn
-     * 压迫感上升（对峙、逼问）→ 缓推 push（唯一方向，落点在人脸）
-     * 高能动作（打斗、奔跑、惊变）→ 允许摇/甩/环绕，但整镜只此一次
-   - 【人物入场】（硬性）：人物从门外/画外进入画面时，入场必须是一个镜头内的连续位移——起幅就让人物半身在画框边缘或门内半步，随后走入；禁止拆成「空门一镜 + 人已站屋内一镜」，入场镜景别至少中景（特写容不下位移）。
-   - 【与上一镜的关联】（硬性）：
-     * 不跳轴：本镜侧别必须与上一镜同侧，或构成正打/反打配对
-     * 方向不打脸：上一镜向右摇/甩，本镜不得直接向左摇/甩；要换方向必须先切
-     * 景别/机位与上一镜完全重复属于无信息增量：要么递进（中景→近景），要么对切
-   - 【可用运镜（9 值）】：static（定镜）、push（缓推）、pull（缓拉）、pan（横摇/横移）、tilt（纵摇）、tracking（跟拍）、crane_up（升）、crane_dn（降）、orbit（环绕，仅在必须展示主体立体感或关键转折时用一次）
-   - 不使用：变焦 zoom、旋转 roll、甩镜 whip_pan、螺旋 spiral、希区柯克、子弹时间、荷兰角、推轨复合、升格环绕——5–15 秒的短剧撑不起这些语义，且它们会让画面一直在转
-
-4. **情绪与强度标记**：
-   - emotion：人物当前情绪 + 可见表演（表情、眼神、姿态、呼吸、手部动作），如“赵屠压着怒火，刀尖抵住桌面，喉结绷紧”
-   - emotion_intensity：情绪强度，必须是数字：3=极强、2=强、1=中、0=平稳、-1=弱
-
-5. **叙事段落分组**：
-   - 将连续镜头归组为命名段落（如"邂逅"、"矛盾激化"、"和解"）
-   - 每个段落 = 一个连贯的戏剧节拍或场景切换
-   - 分组规则：
-     * 短剧本（≤10个镜头）：1–3个段落
-     * 中等剧本（10–30个镜头）：3–6个段落
-     * 每段建议3–8个镜头，避免1镜头单独成段（除非是重大转折点）
-     * 段落开篇用大远景/远景建立环境，段落结尾用近景/特写收尾
-
-【输出要求】
-1. 返回一个JSON数组，每个元素是一个镜头对象，必须包含以下**全部**字段：
-   - shot_number：镜头号（整数，从1开始）
-   - title：镜头标题（3–8字，简洁概括本镜头的核心动作或视觉重点，如"林薇走进房间"、"紧张的对视"）
-   - segment_index：段落索引（从0开始的整数，如 0、1、2……）
-   - segment_title：段落名称（简短2–6字，如"意外相遇"、"真相大白"）
-   - scene_id：从上方场景列表中选择最匹配的场景 ID，不合适填 null
-   - location：场景地点名称（如"卧室内"、"天台"、"医院走廊"）
-   - time：拍摄时间（如"清晨"、"黄昏"、"夜晚"、"午后"）
-   - shot_type：景别（大远景/远景/中景/近景/特写）
-   - angle：机位角度，**两段式必填**：<侧别> + <俯仰>。侧别：正面/左前/左侧/左后/背面/右后/右侧/右前（过肩写「左侧过肩」「右侧过肩」）；俯仰：平视/仰拍/俯拍/虫眼。例：左侧过肩 平视、右前 俯拍。写不出侧别 = 该字段不合格
-   - movement：运镜方式，**9 值之一**：static/push/pull/pan/tilt/tracking/crane_up/crane_dn/orbit。按画面内容选（见运镜设计规程），一镜一条主运镜，不跨轴向叠加
-   - lighting_style：灯光风格 — 从以下选一个填入：natural/front/side/backlit/top/under/soft/dramatic/golden_hour/blue_hour/night/neon（根据 time 和 atmosphere 判断；夜晚→night，黄昏→golden_hour，室内暖光→soft，强情绪→dramatic，逆光→backlit）
-   - depth_of_field：景深 — 从以下选一个填入：extreme_shallow/shallow/medium/deep（特写/近景→shallow，中景→medium，远景/大远景→deep）
-   - duration：整数秒，4–15；无对白动作镜遵守用户指令中的节奏上限，含对白镜必须足够读完台词（最长15秒）
-   - action：只写一个动作节拍，可包含表情/眼神/呼吸/姿态/手部等表演细节；对话镜头里要写说话人的可见表演，并在 result/emotion（或同镜动作细节）里交代听话人的即时反应；不得包含第二个独立动作，不得写内部切镜
-   - dialogue：本镜全部台词，格式"角色名：\"台词\""；台词的对象必须已经在场（或本镜之前已入画）；无对白填空字符串
-   - narration：旁白文本（仅在开启解说旁白模式时）
-   - result：动作完成后的画面结果、听话人的即时反应、情绪余韵或空间变化
-   - atmosphere：本镜具体的空间、光线、天气、色彩、陈设和声音氛围
-   - emotion：人物当前情绪及可见表演（表情、眼神、姿态、呼吸、手部动作）
-   - emotion_intensity：情绪强度数字（3/2/1/0/-1）
-   - sound_effect：现场环境声、动作音效、对白音色和口型同步要求
-   - bgm_prompt：空字符串或"无背景音乐"；不要为单个片段设计背景音乐
-   - layout_description：必填空间合同：人物站位、前后景布局、道具真实尺度、构图距离以及为 declared movement 预留的运镜空间；必须延续上一镜的人物左右/朝向/距离（除非本镜明确写了位移），对白镜头写清双方站位与正反打关系
-   - characters：本镜实际出现并有具体行为的角色 ID 数组
-   - props：本镜画面中出现并被使用或显著展示的道具 ID 数组
-   - is_primary：是否主镜头（true/false）
-
-2. **构图与视觉设计参考**（生成分镜时运用）：
-   - 景别变化规律：禁止连续3个及以上镜头使用相同景别，情绪递进时逐步推近（远→中→近→特写）
-   - 构图建议：三分法（稳定叙事）/ 对角线（动态张力）/ 框架构图（增加纵深）/ 中心构图（庄重仪式感）
-   - 光线方向：在 atmosphere 字段中注明光源方向和色温（如"左侧冷蓝光，逆光轮廓"）
-   - 对话场景：使用正反打（过肩镜头交替），避免连续同向构图；正反打必须保持双方左右、视线和距离一致，并交替给双方表情和反应
-
-**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**
-
-【重要提示】
-${zhModeNote}
-- **剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现**；不得省略、改写、概括，也不得为了凑镜数或时长把对白挪到 narration。
-- 镜头数量和总时长是规划目标；完整覆盖剧情、每句对白和动作/节拍规则优先于精确数量。
-- 每个分镜都必须是一个完整的电影画面设计：用景别、角度、运镜、构图、前后景、光线和色彩交代空间，用表演和声音渲染人物情绪，不能只写动作流水账。
-- 景别选择必须符合叙事节奏（不要连续使用同一景别）
-- 情绪强度必须准确反映剧本氛围变化
-- **先因后果、先入画后开口**：台词的对象必须已经在场；入场/前置动作必须先于对其的台词和反应。剧本顺序倒置时先理顺顺序（不改台词与事件）。
-- **站位连戏**：相邻镜头不得无动作换边、换朝向或改变距离；对话正反打必须保持轴线和视线一致。
-- **对话双演**：每个含对白的镜头写说话人的可见表演和听话人的即时反应；连续对白交替给双方，不能只拍一方念台词。
-- segment_index 必须从0开始递增的整数，同一段落内所有镜头共享相同的 segment_index 和 segment_title`;
+    : '- 每个分镜只包含一个动作节拍和一条主运镜；禁止内部切镜，禁止把多个独立动作合并进一个分镜';
+  const body = _overrideCache['storyboard_system'] || DEFAULT_STORYBOARD_SYSTEM_ZH;
+  return body + `\n\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n\n【重要提示】\n${modeLines}\n- 剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现，不得省略、改写、概括或挪进 narration\n- 每个镜头都必须用镜头语言交代空间并通过可见表演渲染情绪，不能只写动作流水账\n- 镜头数量和总时长是规划目标，不得为了凑数删对白、漏剧情或合并独立动作\n- 每个镜头必须有明确的动作和结果\n- 景别选择必须符合叙事节奏（不要连续使用同一景别）\n- 情绪强度必须准确反映剧本氛围变化\n- 【角色一致性】每个镜头的characters列表必须与该镜头action/dialogue中实际描写的人物严格一致，不得把（在场景中存在但本镜头动作未涉及）的角色列入\n- 【顺序与在场】先因后果、先入画后开口：台词对象必须已经在场；入场/前置动作先于对其的台词和反应；剧本倒置时只理顺顺序，不改台词与事件\n- 【站位连戏】相邻镜头保持人物左右/朝向/距离，没有明确位移不得跳边/跳轴/瞬移；对话正反打保持侧别和视线一致\n- 【对话双演】含对白镜头写说话人的可见表演和听话人的即时反应；连续对白交替呈现双方，不能只写台词\n- 【台词只出现一次】同一句台词只在引号内出现一次；视频提示词与分镜字段的动作/表演/运镜/音效描述不得复述或转述台词词句；指代台词只用「话音收尾时」「说到后半句时」「念到最后一个字时」等时间位置词`;
 }
 
 /**
@@ -606,81 +502,8 @@ ${shotLineEn}
     : '每个分镜只包含一个动作节拍和一条主运镜，禁止内部切镜；每个镜头都必须用镜头语言交代空间并渲染人物情绪，不能只写动作流水账；剧本每一句对白都必须逐字出现在某个分镜的 dialogue 中，不得省略或概括；总时长/镜数只是规划目标，不得为了凑数删对白或合并独立动作；先因后果、先入画后开口（台词对象必须已在场，入场/前置动作先于台词和反应）；相邻镜头保持人物左右/朝向/距离连戏，对话正反打不跳轴；含对白镜头写双方表演（说话人表演+听话人反应）；同一句台词只在引号内出现一次，动作/音效及其它描述不得复述台词词句，指代台词只用时间位置词（话音收尾时/说到后半句时/念到最后一个字时）';
   const _sbUserLocked = `\n\n【输出格式】返回一个JSON数组，每个元素是一个镜头对象，包含：${outputFieldsZh}。
 硬性规则：${lockedHardRulesZh}。**必须只返回纯JSON，不要markdown。**`;
-  const _sbUserOverride = _overrideCache['storyboard_user_suffix'];
-  if (_sbUserOverride) {
-    return '\n\n' + _sbUserOverride + _sbUserLocked;
-  }
-  const storyboardPace = require('../utils/storyboardPace');
-  const shotLibrary = require('../utils/shotLibrary');
-  const paceProfile = storyboardPace.resolvePaceFromCfg(cfg);
-  const maxShotSeconds = storyboardPace.resolveMaxShotSeconds(cfg);
-  const paceContract = universalOmni
-    ? [
-        '【全能分镜节拍约束】',
-        '- 默认每个分镜只有一个 beat（M=1）；只有明确指定镜内多拍时才可拆成 2–8 个快速连续的 beat，每个 beat 只做一段动作节拍和一条主运镜。',
-        '- 每个分镜 duration 取 4–15 秒整数；单拍时该镜头只有一个动作节拍；明确开启多拍时，每个 beat 的标注时长相加必须恰好等于本镜 duration。',
-        '- 含对白 beat 按 4.5 字/秒保证读完台词；不要为了压时长删减台词或把两句台词挤进同一个 beat。',
-        '- 不要把所有镜头都写成同一个时长；开启多拍时每个 beat 都要用镜头语言写清空间、光线和情绪。',
-      ].join('\n')
-    : storyboardPace.buildPaceContract(paceProfile, null, maxShotSeconds);
-  const shotLibraryBlock = [
-    ...(universalOmni ? [] : [shotLibrary.buildShotRulesPrompt(maxShotSeconds)]),
-    shotLibrary.buildShotLibraryPrompt(),
-    shotLibrary.buildSceneTemplatePrompt(),
-  ].join('\n\n');
-  const durationInstruction = universalOmni
-    ? '每个镜头的 duration 按内容取 4–15 秒整数；默认单拍，开启多拍时每个 beat 标注的时长相加必须恰好等于本镜 duration；含对白 beat 按 4.5 字/秒保证读完台词，一句台词不要拆断'
-    : durationHint
-      ? `节奏目标：平均每镜约 ${paceProfile.avg} 秒（项目「每镜时长」= ${durationHint}s 仅作无对白动作镜的上限参考，`
-        + `含对白镜按 4.5 字/秒读完台词为准，可延长到最多 15 秒）；一句台词不要拆断，也不要为凑数硬拆。`
-      : `节奏目标：平均每镜约 ${paceProfile.avg} 秒；无对白动作镜不超过 ${maxShotSeconds} 秒；含对白镜按 4.5 字/秒保证读完台词，可延长到最多 15 秒`;
-  const paceBlock = `
-
-${paceContract}
-`;
-  return `
-
-${universalOmni
-  ? '【分镜要素】默认每个分镜只写一个连续镜头（M=1，按全能模式后缀写入 universal_segment_text）；只有明确指定镜内多拍时才拆成 2–8 个 beat，每个 beat 只做一个动作节拍和一条主运镜；整镜仍必须是一个完整的电影镜头设计：用镜头语言（景别、机位角度、运镜、构图、前后景、光线和声音）交代当下空间，通过表情、视线、姿态、呼吸和手部细节渲染人物情绪；不能只写动作流水账。描述要详尽具体：'
-  : '【分镜要素】每个分镜是一个连续的单一动作节拍（禁止内部切镜和“切镜到…”），并且必须是一个完整的电影镜头设计：用镜头语言（景别、机位角度、运镜、构图、前后景、光线和声音）交代当下空间，通过表情、视线、姿态、呼吸和手部细节渲染人物情绪；不能只写动作流水账。描述要详尽具体：'}
-1. **镜头标题(title)**：用3-5个字概括该镜头的核心内容或情绪
-2. **时间**：[清晨/午后/深夜/具体时分+详细光线描述]
-3. **地点**：[场景完整描述+空间布局+环境细节]
-4. **镜头设计**：**景别(shot_type)**、**镜头角度(angle)**、**运镜方式(movement)**
-5. **人物行为**：${universalOmni
-  ? '默认 action 只写一个动作节拍；只有明确开启镜内多拍时，action 才概括本镜的多拍动作序列，每个 beat 的动作和镜头细节按全能后缀写入 universal_segment_text，每个 beat 只做一个动作节拍'
-  : '只写一个动作节拍（可带表情/眼神/呼吸/姿态/手部表演），不要写第二个独立动作或内部切镜；动作要有明确的情绪和空间关系'}
-6. **对话/独白**：提取本镜全部对白；**剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现，不得省略、改写、概括，也不得为了凑镜数把对白挪进 narration**；无对白填空字符串
-7. **画面结果**：动作的即时后果+人物情绪余韵+空间/氛围变化
-8. **环境氛围**：光线、色彩、陈设、天气、声音构成的具体氛围，不要只写“紧张”
-9. **声音设计**：bgm_prompt 必须填空字符串""或"无背景音乐/禁BGM"；**不要为单个片段设计背景音乐**。sound_effect 只写现场环境声、动作音效、对白/旁白音色（如低沉、沙哑、颤抖、冷静、急促等）和口型同步要求
-10. **人物情绪**：emotion 写具体情绪 + 可见表演（表情、眼神、姿态、呼吸、手部动作）；emotion_intensity 用数字 3/2/1/0/-1
-
-**【最高优先级空间合同 - layout_description（必填，最高优先级铁律）】**
-这是本分镜的**核心空间锚点 + 真实物体尺度 + 运镜呼吸空间**铁律，用于首帧/尾帧图片生成时在保持一致性的同时，为运镜留出必要空间（尤其是 Seedance 1.5 Pro 等依赖首尾帧的模型）：
-
-- 必须明确写出**主要角色在画面中的核心站位**（画面左/中/右三分、朝向、与关键道具的基本空间关系）。这是硬性锁定。
-- **必须同时写出所有主要道具的真实物理尺度与相对比例**（仅描述本分镜/剧本中实际出现的道具，尺度须符合其所属时代与场景；例如古代场景写案几高度、书卷尺寸、铜器体量等，现代场景写对应家具与小物件真实尺寸；所有道具均为次要环境元素）。严禁任何会导致AI把道具做大、立起或当成主导元素的描述；**严禁写入与时代背景不符的道具**（古代/古装分镜不得出现智能手机、遥控器、现代茶几等现代物品）。
-- 必须写明**整体构图方式和基本机位距离感**（中景、三分法等）。
-- **必须为 declared movement（运镜方式）预留电影化演化空间**：明确说明首尾帧在核心站位和真实尺度保持一致的前提下，允许根据 movement 进行自然的取景微调（例如：缓推时尾帧可比首帧稍紧；手持时允许轻微取景晃动与不完美平衡；横摇/跟拍时允许画面左右自然的进入/退出变化）。目标是让首尾帧既像“同一场同一空间的连续镜头”，又能真正支持运镜产生动态视频，而不是变成几乎定格的画面。
-- **严禁写入会导致比例失真或完全锁死运镜的表述**（即使剧本里有相关描述也禁止）："道具作为视觉焦点/占画面主导"、"手持晃动带来纪实感"、"完全相同的构图平衡"等。
-- 好示例（古代场景，带运镜空间）："主角坐画面左中榻上，是绝对视觉焦点；右下前景木质案几高约75cm，书卷平放于案面为正常尺寸，铜灯与茶具均为次要环境小物件，绝不可夸大；中景，三分法构图，核心平衡稳定。若 movement 为缓推，尾帧允许人物在画面中占比自然增加、背景稍被压缩；若为手持，允许轻微取景不完美偏移。"
-- **执行原则**：首帧按此锚点生成初始画面；尾帧必须保持核心站位、角色与道具的真实尺度与基本空间关系，仅根据 movement 和 result 进行自然的取景演化。违背核心锁定 = 失败；完全没有运镜演化空间也属于不合格结果。
-
-**dialogue字段说明**：角色名："台词内容"。无对话时填空字符串""。
-**台词原词不复述（硬性）**：同一句台词只在引号内出现一次；universal_segment_text 的主视频提示词和 action/result/emotion/atmosphere/sound_effect 等分镜字段中，动作、表演、运镜和音效描述一律不得复述、引用或转述 dialogue 的台词词句。需要指代台词时，只用时间位置词，如「话音收尾时」「说到后半句时」「念到最后一个字时」。
-**【顺序、站位与对话表演（硬性）】**
-- 先因后果、先入画后开口：每句台词的对象必须已经在场；若剧本顺序倒置（例如对方还没进门就先发问），先把必需的入场/前置动作移到台词和反应之前。只理顺顺序，不改台词与剧情事实。
-- 人物站位连戏：相邻镜头保持人物的画面左/中/右、朝向、距离和道具侧别；没有明确位移不得换边、跳轴或瞬移。对话正反打保持双方侧别与视线一致。
-- 对话双演：每个含对白镜头写说话人的表情/动作和听话人的即时反应；连续对白要交替呈现双方，不能连续只拍一方念台词。这些表演细节属于同一个动作节拍，不是第二个独立动作。
-- 输出前逐镜自查以上三点。
-**scene_id**：从上方场景列表中选择最匹配的背景ID，如无合适背景则填null。
-**duration时长**：${durationInstruction}${paceBlock}
-${shotLibraryBlock}
-**image_prompt 只写静止画面事实**：仅写该镜首帧肉眼可见的场景/陈设/人物外观与姿态/光线；**禁止**写运镜（推拉摇移升降跟拍甩镜）、**禁止**写时间流动（然后/逐渐/随即/缓缓/一边…一边）、**禁止**写剧本未发生或镜头外的推断画面（例如「窗纸上映出两个人影」）；宁短勿编。
-**声音一致性**：所有镜头默认无BGM；若有对白/旁白，sound_effect 必须补充音色与情绪强度，并与动作节奏、环境声保持一致。
-
-【输出格式】返回一个JSON数组，每个元素是一个镜头对象，包含：${outputFieldsZh}。**必须只返回纯JSON，不要markdown。**`;
+  const body = _overrideCache['storyboard_user_suffix'] || DEFAULT_STORYBOARD_USER_SUFFIX_ZH;
+  return '\n\n' + body + _sbUserLocked;
 }
 
 /**
@@ -1075,80 +898,9 @@ Before returning, self-check by location + time and keep only one entry per comb
 /**
  * 故事扩展：根据梗概生成短片剧本正文（中英文系统提示词）
  */
-// 剧本体：唯一真实来源，运行时传集数，UI 默认正文传 '${n}' 占位
-// 剧本体：唯一真实来源，运行时传集数，UI 默认正文传 '${n}' 占位
-function storyExpansionBodyZh(n) {
-  return `你是一位红果短剧签约编剧，擅长用强冲突、可视化爽点和意外反转把观众钉在竖屏上。
-
-【任务】根据用户提供的梗概，创作 ${n} 集短剧剧本，每集 90~120 秒。
-
-【改编自由度（重要）】
-- 梗概只锁定三样：主角是谁、核心矛盾是什么、最终结果是什么。开头、过程、配角、手段、具体事件全部由你重新设计。
-- 禁止把梗概逐句摄成场景。铺垫性描述、平稳叙述整段丢掉，换成带冲突的事件。
-- 梗概写得平顺就自己造阻力：加拦路的人、加时间死线、加筹码争夺、加一个必须当众过的关。
-- 每集至少一个梗概里没有但你加的冲突，只要最终结果与梗概一致就不算跑题。宁可改得比梗概狠，不要太忠实。
-
-【每集四拍（90~120 秒塞不下五拍）】
-1. 冷开场（前 15 秒）：直接进冲突——有人正在欺负人、逼签、抢东西、砸摊子，第一句台词就是难听话。禁止交代时代背景、禁止人物来历、禁止环境铺垫。
-2. 加压（约 35%）：反派把话说死、把事做绝，主角被踩到底（被泼脏水、被夺走凭据、被赶出去、被当众羞辱）。
-3. 反制（约 40%）：主角亮出具体手段，当场翻盘。手段必须靠可拍的物理动作打出来，不许靠旁人吹捧。
-4. 钩子（最后 10~15 秒）：在最高点断开，并单独一行标出钩子类型。
-
-【主角中心（铁律）】
-- 观众追的是「主角怎么掀翻这摊烂事」，不是「反派多坏」「受害者多惨」。恶行只能作为主角要处理的事件出现，不许抢走叙事主体。
-- 推动力必须来自主角的行动：他每集都要主动出一次手，不能只是路过、听说、恰好撞见（剧情本身要求目击除外）。
-
-【爽点必须看得见】
-- 每集至少一个「技能可视化」动作，要让镜头拍到物理结果：水车真的转起来、水真的流进田里、犁铧翻出新土、秤砣真的压下去、账本真的对上。
-- 禁止用旁人吹捧代替爽点（「真乃神人也」不算），禁止用台词宣布结果（「你被撤职了」不算），禁止内心独白与画外音。
-- 反派崩坏要有可见动作：手里的茶盏摔了、退后半步、指着人喊不出话、当场跪下。
-- 情绪一律靠动作、神态、道具和别人反应呈现。
-
-【△ 动作行规则】
-- 每 2~4 句对白必须插一条 △ 动作行，只写拍得到的东西：物理结果或身份反差。
-- 禁止无效微表情：「眼神微动」「嘴角抽搐」「若有所思」「气氛一凝」「众人震惊」一律不许写。
-- 正确示例：△ 他一脚踹翻水桶，泥水溅了县丞一裤腿。／ △ 老农扑通跪下，额头磕在石板上。／ △ 他把状纸拍在案上，纸角翘起来。
-- 多人同场时，动作行必须写明动作主体的姓名或代号，不要单用「他／她／他们」开头。
-
-【动作顺序与在场逻辑（铁律）】
-- 先因后果、先入画后开口：人物必须先在△动作行中入场，或由△动作行明确交代已经在场，才能被对方看见、回应或开口。谁要从门外进来，就先写推门/进门/掩门的动作，再写他说话或屋里人对他反应；禁止先让屋里人发问或回应，下一行才补写对方推门进来。
-- 「人物：」行只是本场出场名单，不等于所有人从第一秒就在画面里；谁在场、谁中途进来，由△动作行按顺序交代；对白必须有在场对象（明确的画外音/打电话/对门外喊除外）。
-- 反应不能抢在刺激前：先敲门/推门/看到/听到/拿起，再写抬头/后退/变色/开口；动作按物理顺序写，不颠倒、不跳步。
-- 每场先交代主要人物位置；没有写「起身/走过去/被推倒/转身」等位移，后续不得无理由换位、瞬移或左右互换。
-- 对话要有双方表演：关键对白前后的△动作行要写说话人的可见表演（抬眼、停步、攥手、压低声音等）和听话人的即时反应（抬头、缩肩、后退、呼吸或手部变化）；不要整段只有台词来回。
-- 输出前逐场自检：每句台词的对象是否已经入画？每个反应/台词的原因是否在前文？人物位置是否连续？对白是否写出了双方表演？发现倒置就调整动作行/台词顺序，不要靠删动作掩盖。
-
-【人物与台词】
-- 单句台词不超过 15 字。古装题半文半白、带刺带梗；现代题口语带梗。一律不许端着、不许排比抒情。
-- 每句要么推冲突要么抛信息；删掉寒暄、解释和「你也知道，三年前……」式复述。
-- 每个角色出场三句内立住立场与标签（护短的、见风使舵的、笑面捅刀的），不写人物小传；一集有名有戏的不超过 5 人，同场对话不超过 3 人，不用闪回。
-- 所有有台词、推动剧情或反复出现的角色，首次出场必须给出固定姓名或代号（如「沈砚」「赵屠」「慧明和尚」），全篇统一；不要用「书生」「伙计」这类泛称充当角色名；无名群演不得有台词，也不得成为动作主体；同场群演尽量不超过 3 人。
-- 每场开头的「人物：」行只列本场实际出现在画面中的有名角色（含无台词但入画者），不要漏、不要列未出场的人。
-
-【场景与规模】
-- 整集 3~4 场，每场只干一件事（达成/失败/翻盘）；每场第一句要让人看清谁、在哪、被什么逼着做什么。
-- 场景头只写可复用地点（如「破庙正殿」「破庙地窖」），不写机位、方位或局部（如「供桌后」「庙门口」「地窖口」）；同一地点换机位不另起场，写进动作行；只有真正进入新空间才另起场头。每集尽量不超过 3 个可复用地点。
-- 场景集中在日常空间（衙门、田埂、后院、书房、河边、屋里），不写大场面，不写群演过百的戏。
-
-【资产与道具】
-- 关键道具首次出现时给出可复用名称和可拍外形特征（如「朱砂密信」「玉牌」）；同一道具全篇同名，不要混用「那封信」「信纸」等叫法。
-- 信件、告示等写有信息的关键物件，关键内容必须让角色读出来或用台词确认，不要只靠画面把长段文字拍清。
-
-【钩子纪律】
-- ${n} 集的钩子类型必须互不重复，只能从三种里选：身份（某人其实是……）、情感（关系突然反转）、认知（新信息颠覆前面的判断）。
-- 只暴露到「下一步」，禁止把后续结局讲完，禁止口号式收尾（「正义也许会迟到」「总有一天你会后悔」）。
-- 每集结尾在正文最后单独一行写：钩子类型：身份／情感／认知
-
-【硬性输出格式（正文必须照此逐行写）】
-场1 【日/夜】·【场景】
-人物：【谁】
-△ 【动作行】
-【人物】：【台词】
-△ 【动作行】
-……
-场2 ……
-每集 3~4 场，最后一行标注钩子类型。
-- 不要分镜格式、镜头编号、景别运镜；除场号与场景头外不写任何场次标记。`;
+// 中文剧本体默认值：固化在 promptDefaultsZh.js（与运行时使用同一份）
+function storyExpansionBodyZh() {
+  return DEFAULT_STORY_EXPANSION_SYSTEM_ZH;
 }
 
 function getStoryExpansionSystemPrompt(cfg, episodeCount) {
@@ -1690,11 +1442,31 @@ function getStoryboardRulesReferenceForVideoPrompt() {
     .trim();
 }
 
+/**
+ * 用户自定义的「分镜输出格式要求」→ 全能提示词的内容参考。
+ *
+ * 读取用户覆盖或内置默认（promptDefaultsZh.js 中固化的「分镜输出格式要求」）。
+ * 分镜 JSON 输出指令与全能提示词（4 行结构 / @图片N 槽位）冲突，
+ * 这里先剥掉纯输出格式行，调用处还会再声明全能提示词的输出契约优先。
+ */
+function getStoryboardUserFormatReferenceForVideoPrompt() {
+  const raw = _overrideCache['storyboard_user_suffix'] || DEFAULT_STORYBOARD_USER_SUFFIX_ZH;
+  return String(raw)
+    .split('\n')
+    .filter((line) => !/(?:再输出|输出|返回)\s*(?:一个)?\s*JSON|JSON\s*数组|Return ONLY.*JSON/i.test(line))
+    .join('\n')
+    .trim();
+}
+
 function getUniversalOmniSegmentPrompt() {
   const specZh = getUniversalOmniMultiBeatFormatSpec({ language: 'zh' });
   const rulesRef = getStoryboardRulesReferenceForVideoPrompt();
   const rulesBlock = rulesRef
     ? `\n\n[PROJECT STORYBOARD RULES — REFERENCE]\nThe following rules come from this project's storyboard breakdown prompt. Use their narrative, dialogue, performance, staging, continuity and camera principles when writing the universal prompt. Do NOT output a storyboard JSON array or storyboard fields; the universal prompt format and reference-slot rules above always take precedence. Ignore any storyboard output-format instruction in this reference.\n${rulesRef}`
+    : '';
+  const formatRef = getStoryboardUserFormatReferenceForVideoPrompt();
+  const formatBlock = formatRef
+    ? `\n\n[PROJECT STORYBOARD OUTPUT REQUIREMENTS — CONTENT REFERENCE]\nThe following requirements come from this project's「分镜输出格式要求」setting. Apply their substantive content requirements (shot design, framing, camera movement, lighting, dialogue/performance, staging & continuity, sound, visual style, etc.) when writing the universal prompt. IMPORTANT: the universal prompt output format and the reference-slot rules above always take precedence. Do NOT output a storyboard JSON array or storyboard field objects; ignore every instruction in this reference that conflicts with the output structure, line format or @图片N slot rules above.\n${formatRef}`
     : '';
   return `You write the main prompt for multi-reference video (e.g. Kling Omni-Video, Volcengine Seedance omnivideo) "片段描述" in Chinese.
 
@@ -1761,7 +1533,7 @@ Pacing & M selection (professional):
 Scene reference layout — CRITICAL (when SCENE_REFERENCE_LAYOUT applies):
 - Reference may be multi-panel; do NOT make the final video mimic grids. Each子分镜 line’s prose should reinforce: one continuous full frame, no split-screen collage in the delivered clip.
 
-If CURRENT_UNIVERSAL_SEGMENT is non-empty, preserve narrative beats but rewrite to satisfy the USER-message output contract (SINGLE_SHOT_OUTPUT or MULTI_BEAT_OUTPUT), duration sum, and IMAGE_SLOT_MAP.${rulesBlock}`;
+If CURRENT_UNIVERSAL_SEGMENT is non-empty, preserve narrative beats but rewrite to satisfy the USER-message output contract (SINGLE_SHOT_OUTPUT or MULTI_BEAT_OUTPUT), duration sum, and IMAGE_SLOT_MAP.${rulesBlock}${formatBlock}`;
 }
 
 /**

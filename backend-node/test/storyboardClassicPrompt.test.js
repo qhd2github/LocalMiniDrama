@@ -7,11 +7,11 @@ describe('classic storyboard prompt contract', () => {
   it('uses one action beat per shot and asks for cinematic scene and emotion', () => {
     const zh = promptI18n.getStoryboardSystemPrompt({ app: { language: 'zh' }, style: {} });
     assert.doesNotMatch(zh, /1-4个快速连续的内部切镜/);
-    assert.match(zh, /一镜一动作节拍/);
+    assert.match(zh, /一镜一个动作节拍、一条主运镜/);
     assert.match(zh, /禁止内部切镜/);
-    assert.match(zh, /镜头语言/);
-    assert.match(zh, /可见表演/);
-    assert.match(zh, /每一句对白都必须在某个分镜的 dialogue 字段中逐字出现/);
+    assert.match(zh, /用景别、机位、构图、光线和表演交代空间/);
+    assert.match(zh, /对话双演/);
+    assert.match(zh, /台词只出现一次/);
   });
 
   it('mirrors the classic constraint in every required field of the user suffix', () => {
@@ -42,27 +42,23 @@ describe('classic storyboard prompt contract', () => {
     assert.match(suffix, /dialogue shots may extend/);
   });
 
-  it('keeps universal omni as a separate opt-in multi-beat mode instead of forcing classic one-action rules', () => {
+  it('keeps universal omni mode reminders for the baked Chinese prompt and English defaults', () => {
     const zhSystem = promptI18n.getStoryboardSystemPrompt(
       { app: { language: 'zh' }, style: {} },
       { universalOmni: true }
     );
-    assert.match(zhSystem, /单镜头分镜（全能模式）/);
-    assert.match(zhSystem, /默认每个分镜就是一个连续镜头/);
-    assert.match(zhSystem, /每个 beat/);
-    assert.doesNotMatch(zhSystem, /一镜一动作节拍（经典模式）/);
+    assert.match(zhSystem, /全能模式已启用：默认一镜一拍（M=1）/);
+    assert.match(zhSystem, /creation_mode 与 universal_segment_text/);
+    assert.match(zhSystem, /一镜一个动作节拍、一条主运镜/);
 
     const zhSuffix = promptI18n.getStoryboardUserPromptSuffix(
       { app: { language: 'zh' }, style: {} },
       null,
       { universalOmni: true }
     );
-    assert.match(zhSuffix, /默认每个分镜只有一个 beat（M=1）/);
-    assert.match(zhSuffix, /universal_segment_text/);
-    assert.match(zhSuffix, /含对白 beat/);
-    assert.match(zhSuffix, /creation_mode/);
-    assert.doesNotMatch(zhSuffix, /禁止内部切镜/);
-    assert.doesNotMatch(zhSuffix, /无对白动作镜不超过/);
+    assert.match(zhSuffix, /每个分镜默认一镜一拍（M=1）/);
+    assert.match(zhSuffix, /只有明确指定镜内多拍的镜头才允许按全能后缀拆成 2–8 个 beat/);
+    assert.match(zhSuffix, /【分镜要素】/);
 
     const enSystem = promptI18n.getStoryboardSystemPrompt(
       { app: { language: 'en' }, style: {} },

@@ -5,13 +5,12 @@ const assert = require('node:assert/strict');
 const promptI18n = require('../src/services/promptI18n');
 
 describe('narrative causality, blocking and dialogue-performance prompts', () => {
-  it('script prompt requires arrival before address and two-sided dialogue', () => {
+  it('Chinese script prompt is the action-first 3D comedy brief; English keeps arrival before address and two-sided dialogue', () => {
     const zh = promptI18n.getStoryExpansionSystemPrompt({ app: { language: 'zh' }, style: {} }, 1);
-    assert.match(zh, /先因后果、先入画后开口/);
-    assert.match(zh, /禁止先让屋里人发问或回应，下一行才补写对方推门进来/);
-    assert.match(zh, /人物位置是否连续/);
-    assert.match(zh, /对话要有双方表演/);
-    assert.match(zh, /输出前逐场自检/);
+    assert.match(zh, /你是一位 3D 动画电影编剧/);
+    assert.match(zh, /用动作讲故事/);
+    assert.match(zh, /△动作行是剧本主体/);
+    assert.match(zh, /输出前自检/);
 
     const en = promptI18n.getStoryExpansionSystemPrompt({ app: { language: 'en' }, style: {} }, 1);
     assert.match(en, /Cause before effect; arrival before address/);
@@ -21,14 +20,14 @@ describe('narrative causality, blocking and dialogue-performance prompts', () =>
 
   it('classic storyboard prompt locks blocking and requires both parties to perform', () => {
     const zh = promptI18n.getStoryboardSystemPrompt({ app: { language: 'zh' }, style: {} });
-    assert.match(zh, /先因后果、先入画后开口（硬性）/);
-    assert.match(zh, /站位连戏（硬性）/);
-    assert.match(zh, /对话双方都要有戏（硬性）/);
-    assert.match(zh, /台词的对象必须已经在场/);
+    assert.match(zh, /先因后果：人物先入画才能被回应或对话/);
+    assert.match(zh, /连戏：位置只能因可见动作而改变/);
+    assert.match(zh, /对话双演：含对白的镜头写说话人的表情/);
+    assert.match(zh, /台词对象必须已入画/);
 
     const zhSuffix = promptI18n.getStoryboardUserPromptSuffix({ app: { language: 'zh' }, style: {} }, null);
     assert.match(zhSuffix, /每句台词的对象必须已经在场/);
-    assert.match(zhSuffix, /相邻镜头保持人物的画面左\/中\/右、朝向、距离/);
+    assert.match(zhSuffix, /相邻镜头保持人物的位置、朝向、距离/);
     assert.match(zhSuffix, /对话双演/);
 
     const en = promptI18n.getStoryboardSystemPrompt({ app: { language: 'en' }, style: {} });

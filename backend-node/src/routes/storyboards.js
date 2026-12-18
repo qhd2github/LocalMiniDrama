@@ -8,6 +8,7 @@ const aiClient = require('../services/aiClient');
 const promptI18n = require('../services/promptI18n');
 const angleService = require('../services/angleService');
 const { buildUniversalSegmentUserPromptBundle } = require('../services/universalSegmentPromptBundle');
+const { repairRequiredUniversalReferences } = require('../utils/universalPromptRefRepair');
 const { normalizeUniversalSegmentShotDurations } = require('../services/universalSegmentDurationNormalize');
 const { writeUniversalSlotSnapshot } = require('../services/universalPromptBinding');
 
@@ -675,6 +676,14 @@ function routes(db, log) {
         text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
         text = normalizeUniversalSegmentAtImageSpacing(text);
         text = normalizeUniversalPromptLabels(text);
+        const refRepair = repairRequiredUniversalReferences(text, built.slots, { offscreenTags: built.offscreenSlotTags });
+        text = refRepair.text;
+        if (refRepair.added.length) {
+          log.warn('[分镜] 全能提示词漏参考槽位，已按 LAYOUT_CONTRACT 自动补齐', {
+            id: sbId,
+            added: refRepair.added,
+          });
+        }
         const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
         text = extInfo.text;
         const nowIso = new Date().toISOString();
@@ -744,6 +753,14 @@ function routes(db, log) {
       text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
       text = normalizeUniversalSegmentAtImageSpacing(text);
       text = normalizeUniversalPromptLabels(text);
+        const refRepair = repairRequiredUniversalReferences(text, built.slots, { offscreenTags: built.offscreenSlotTags });
+      text = refRepair.text;
+      if (refRepair.added.length) {
+        log.warn('[分镜] 全能提示词漏参考槽位，已按 LAYOUT_CONTRACT 自动补齐', {
+          id: sbId,
+          added: refRepair.added,
+        });
+      }
       const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
       text = extInfo.text;
       const nowIso = new Date().toISOString();
@@ -892,6 +909,14 @@ function routes(db, log) {
       text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
       text = normalizeUniversalSegmentAtImageSpacing(text);
       text = normalizeUniversalPromptLabels(text);
+        const refRepair = repairRequiredUniversalReferences(text, built.slots, { offscreenTags: built.offscreenSlotTags });
+      text = refRepair.text;
+      if (refRepair.added.length) {
+        log.warn('[分镜] 全能提示词漏参考槽位，已按 LAYOUT_CONTRACT 自动补齐', {
+          id: sbId,
+          added: refRepair.added,
+        });
+      }
       const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
       text = extInfo.text;
       const nowIso = new Date().toISOString();

@@ -4193,6 +4193,7 @@ function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
     emptyScene: false,
     location: '',
     time: '',
+    layoutDescription: '',
   };
   if (!db || !storyboardId) return out;
   const hasImg = (r) => !!(r && (String(r.local_path || '').trim() || String(r.image_url || '').trim()));
@@ -4208,12 +4209,13 @@ function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
   let sbId = Number(storyboardId);
   if (!Number.isFinite(sbId)) return out;
   try {
-    const sb = db.prepare('SELECT scene_id, characters, location, time, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
+    const sb = db.prepare('SELECT scene_id, characters, location, time, layout_description, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
     if (!sb) return out;
     out.storyboardId = sbId;
     out.override = normalizeH3OverrideText(sb.h3_prompt_override);
     out.location = String(sb.location || '').trim();
     out.time = String(sb.time || '').trim();
+    out.layoutDescription = String(sb.layout_description || '').trim();
     const roles = [];
     const names = [];
     const appearances = [];
@@ -4303,6 +4305,30 @@ function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
     out.styleEn = sanitizeVideoStyleText(String(cfg?.style?.default_style_en || cfg?.style?.default_style || '').trim());
   } catch (_) {}
   return out;
+}
+
+/**
+ * 本镜明确画外的角色/道具参考图索引（0-based）。
+ * 参考图仍需上传以保持编号稳定，但 H3 提示词必须明确禁止把它们渲染进画面。
+ */
+function getOffscreenH3Indexes(ctx) {
+  try {
+    const { getOffscreenSlotTags } = require('../utils/universalPromptRefRepair');
+    const roles = Array.isArray(ctx?.roles) ? ctx.roles : [];
+    const names = Array.isArray(ctx?.names) ? ctx.names : [];
+    const refs = roles.map((role, i) => ({
+      num: i + 1,
+      tag: `@图片${i + 1}`,
+      kind: role === 'bridge' ? '衔接首帧' : role === 'environment' ? '场景' : role === 'prop' ? '道具' : '角色',
+      summary: String(names[i] || '').trim(),
+    }));
+    const tags = getOffscreenSlotTags(ctx?.layoutDescription || '', refs);
+    return refs
+      .filter((r, i) => tags.has(r.tag) && (roles[i] === 'character' || roles[i] === 'prop'))
+      .map((r) => r.num - 1);
+  } catch (_) {
+    return [];
+  }
 }
 
 function computeComfyVideoSize(aspectRatio, resolution, settings) {
@@ -4625,6 +4651,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
   } catch (_) {}
   const bridgeFirst = Number(sb.link_tail_prev) === 1 && hasPrevStoryboard;
   const ctx = resolveH3RefContext(db, storyboardId, 0, { bridgeFirst });
+  const offscreenIndexes = getOffscreenH3Indexes(ctx);
   const refCount = ctx.roles.length;
   const durationSec = Number(opts.duration) > 0 ? Number(opts.duration) : Number(sb.duration) || 5;
   const text = String(
@@ -4668,6 +4695,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
             emptyScene: ctx.emptyScene,
             outdoor: h3U.looksOutdoor(ctx.location),
             timeOfDay: ctx.time,
+            offscreenIndexes,
           })
         : (() => {
             const mode = h3U.h3ModeFor({
@@ -4718,6 +4746,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
     emptyScene: ctx.emptyScene,
     outdoor: h3U.looksOutdoor(ctx.location),
     timeOfDay: ctx.time,
+    offscreenIndexes,
   });
   return finalizeH3Preview(db, lg, {
     ok: out.ok !== false,
@@ -5282,6 +5311,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   // 末帧在 reference_urls[0] 时：roles 要在最前面补一个 bridge，否则场景/人物/道具全部错一位
   const bridgeFirst = !!(opts.bridge_continuation && firstRef && refNames.length > 0 && requestedRefs[0] === firstRef);
   const h3Ctx = resolveH3RefContext(db, opts.storyboard_id, refNames.length, { bridgeFirst });
+  const h3OffscreenIndexes = getOffscreenH3Indexes(h3Ctx);
 
   // 全能文案引用图与所选参考图数量不一致 → 直接报错，不提交生成
   const h3RefUtil = require('./h3UniversalPrompt');
@@ -5397,6 +5427,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         emptyScene: h3Ctx.emptyScene,
         outdoor: h3U.looksOutdoor(h3Ctx.location),
         timeOfDay: h3Ctx.time,
+        offscreenIndexes: h3OffscreenIndexes,
       });
       if (converted.ok) {
         positivePrompt = converted.promptJson;

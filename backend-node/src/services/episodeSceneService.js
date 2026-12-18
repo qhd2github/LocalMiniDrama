@@ -103,6 +103,31 @@ async function aiSplitScenes(db, log, episode, script) {
   return checked.scenes;
 }
 
+/**
+ * 把 AI 拆场结果组装成叙事场次。
+ * AI 原始结果每场都可能有独立标题；启用同地点同时间合并后，合并场用首个来源场的标题，
+ * 避免像以前那样按合并后的下标去取标题，导致后续场的标题错位。
+ */
+function buildAiNarrativeScenes(aiRaw, mergeSamePlaceTime = true) {
+  const rawList = Array.isArray(aiRaw) ? aiRaw : [];
+  const scenes = parser.buildNarrativeScenes(rawList, { mergeSamePlaceTime });
+  const titleBySource = new Map();
+  for (const raw of rawList) {
+    const sceneNo = Number(raw?.scene_no);
+    const title = String(raw?.title || '').trim();
+    if (Number.isFinite(sceneNo) && title && !titleBySource.has(sceneNo)) {
+      titleBySource.set(sceneNo, title);
+    }
+  }
+  return scenes.map((scene) => {
+    const firstSourceNo = Number(scene.source_scene_numbers?.[0]);
+    return {
+      ...scene,
+      title: titleBySource.get(firstSourceNo) || scene.title,
+    };
+  });
+}
+
 function buildSceneInsertRow(db, episode, scene, mode, mergeSamePlaceTime) {
   const characterIds = resolveCharacterIds(db, episode.drama_id, scene.characters);
   const plan = {
@@ -217,13 +242,7 @@ async function parseScenes(db, log, episodeId, options = {}) {
     mode = 'ai';
     try {
       const aiRaw = await aiSplitScenes(db, log, episode, script);
-      // AI 已按“地点 + 连续时间”拆完；这里不再合并，以免把它识别出的时间跳跃压回一场。
-      scenes = parser.buildNarrativeScenes(aiRaw, { mergeSamePlaceTime: false });
-      // buildNarrativeScenes 默认用地点当场景标题；AI 返回的标题更具体，保留它。
-      scenes = scenes.map((s, idx) => ({
-        ...s,
-        title: aiRaw[idx]?.title || s.title,
-      }));
+      scenes = buildAiNarrativeScenes(aiRaw, mergeSamePlaceTime);
       mode = 'ai';
     } catch (err) {
       if (log && typeof log.warn === 'function') {
@@ -410,4 +429,5 @@ module.exports = {
   parseScenes,
   listScenes,
   updateScene,
+  buildAiNarrativeScenes,
 };

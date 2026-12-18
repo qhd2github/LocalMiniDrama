@@ -73,6 +73,9 @@ test('全能参考槽位：上一镜画面排最前，其余槽位顺延', () =>
   assert.match(out.userPrompt, /@图片1 是上一镜画面，仅作布局参考/);
   assert.match(out.userPrompt, /环境、光影与陈设定性参考 @图片2/);
   assert.match(out.userPrompt, /人物外貌与动作从 @图片3 起/);
+  assert.match(out.userPrompt, /BRIDGE_FRAME_OVERRIDE/);
+  assert.match(out.userPrompt, /REQUIRED_REFERENCE_SLOTS/);
+  assert.match(out.userPrompt, /@图片1 是实际交接画面/);
 });
 
 test('全能参考槽位：开关开启但还没提取参考图时仍保留槽位（保证 @图片N 不漂移）', () => {
@@ -142,4 +145,19 @@ test('开启本镜 allow_multi_beat 后才允许按内容多拍', () => {
   assert.equal(allowed.multiBeatAllowed, true);
   assert.doesNotMatch(allowed.userPrompt, /SINGLE_SHOT_OUTPUT/);
   assert.match(allowed.userPrompt, /MULTI_BEAT_OUTPUT/);
+});
+
+test('layout 标注画外的角色不进入 REQUIRED_REFERENCE_SLOTS，并单独列出 OFFSCREEN_REFERENCES', () => {
+  const base = makeDb();
+  const sbOffscreen = { ...SB, layout_description: '刘钦在画外左前方。画面中只有院子。' };
+  const dbOffscreen = {
+    prepare: (sql) => (/FROM storyboards WHERE id = \?/.test(sql)
+      ? { get: () => sbOffscreen }
+      : base.prepare(sql)),
+  };
+  const out = buildUniversalSegmentUserPromptBundle(dbOffscreen, 10, {}, {});
+  assert.equal(out.ok, true, out.message);
+  assert.deepEqual(out.offscreenSlotTags, ['@图片3']);
+  assert.doesNotMatch(out.userPrompt, /角色（必须出现在某个「分镜k」正文中）: @图片3/);
+  assert.match(out.userPrompt, /OFFSCREEN_REFERENCES[\s\S]*@图片3 = 角色「刘钦」/);
 });

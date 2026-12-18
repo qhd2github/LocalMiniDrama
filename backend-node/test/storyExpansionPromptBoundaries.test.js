@@ -3,15 +3,14 @@ const assert = require('node:assert/strict');
 const promptI18n = require('../src/services/promptI18n');
 
 describe('story expansion prompt asset-boundary rules', () => {
-  it('requires reusable scene headings and stable character names in Chinese', () => {
+  it('requires concise cast/scenes/props and action-first writing in Chinese', () => {
     const prompt = promptI18n.getStoryExpansionSystemPrompt({ app: { language: 'zh' }, style: {} }, 1);
-    assert.match(prompt, /场景头只写可复用地点/);
-    assert.match(prompt, /不写机位、方位或局部/);
-    assert.match(prompt, /有台词、推动剧情或反复出现的角色/);
-    assert.match(prompt, /固定姓名或代号/);
-    assert.match(prompt, /「人物：」行只列本场实际出现在画面中的有名角色/);
-    assert.match(prompt, /多人同场时，动作行必须写明动作主体/);
-    assert.match(prompt, /关键道具首次出现时给出可复用名称/);
+    assert.match(prompt, /全片台词不超过 10 句/);
+    assert.match(prompt, /有名角色不超过 5 个/);
+    assert.match(prompt, /全片 3~4 场，场景尽量不超过 3 个/);
+    assert.match(prompt, /关键道具给固定名称和可建模的外形特征/);
+    assert.match(prompt, /△动作行是剧本主体/);
+    assert.match(prompt, /不写分镜、镜头编号、景别和运镜/);
   });
 
   it('mirrors the same boundaries in English', () => {

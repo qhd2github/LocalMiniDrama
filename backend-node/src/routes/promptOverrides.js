@@ -32,7 +32,7 @@ const PROMPT_META = [
   {
     key: 'storyboard_user_suffix',
     label: '分镜输出格式要求',
-    description: '追加在分镜拆解用户提示词末尾的详细要素说明（JSON 输出格式已锁定）',
+    description: '分镜拆解的详细要素说明，同时作为单镜「生成/润色全能提示词」的内容参考（分镜 JSON 与全能提示词输出格式仍锁定）',
   },
   {
     key: 'first_frame_prompt',

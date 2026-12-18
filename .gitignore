@@ -35,3 +35,13 @@ desktop/release-20261210/
 desktop/release-20261213/
 backend-node/*.tmp.js
 desktop/release-20261214/
+
+# 本地工作/Agent 临时产物（不进入仓库）
+.dsh/
+.tmp-*/
+*.tmp
+*.tmp.js
+*.log
+
+# 桌面端 electron-builder 输出（生成产物，不入库）
+desktop/dist/

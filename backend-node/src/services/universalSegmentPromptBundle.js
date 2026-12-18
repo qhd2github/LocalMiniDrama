@@ -15,7 +15,8 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       action, dialogue, narration, result, atmosphere, layout_description,
       image_prompt, polished_prompt, video_prompt, universal_segment_text,
       shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field,
-      characters, local_path, duration, segment_index, segment_title, first_frame_image_id, link_tail_prev
+      characters, local_path, duration, segment_index, segment_title, first_frame_image_id, link_tail_prev,
+      creation_mode, allow_multi_beat
      FROM storyboards WHERE id = ? AND deleted_at IS NULL`
   ).get(sbId);
   if (!sb) return { ok: false, code: 'not_found', message: '分镜不存在' };
@@ -32,7 +33,19 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
 
   let styleZh = '';
   let styleEn = '';
-  let allowMultiBeat = false;
+  // 是否允许镜内多拍只由分镜自身的 allow_multi_beat 开关决定：默认单拍（M=1）。
+  // 项目级的全能模式只决定是否输出 universal_segment_text，不再自动放开多拍。
+  let targetVideoAspect = '16:9';
+  try {
+    const meta = dramaRow?.metadata
+      ? (typeof dramaRow.metadata === 'string' ? JSON.parse(dramaRow.metadata) : dramaRow.metadata)
+      : null;
+    if (meta && typeof meta === 'object') {
+      const aspectRaw = String(meta.video_aspect_ratio || meta.aspect_ratio || '').trim().replace(/：/g, ':');
+      if (/^\d+:\d+$/.test(aspectRaw)) targetVideoAspect = aspectRaw;
+    }
+  } catch (_) {}
+  const allowMultiBeat = Number(sb.allow_multi_beat) === 1;
   try {
     const loadConfig = require('../config').loadConfig;
     const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
@@ -40,8 +53,6 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     cfg = mergeCfgStyleWithDrama(cfg, dramaRow || {});
     styleEn = (cfg?.style?.default_style_en || cfg?.style?.default_style || '').trim();
     styleZh = (cfg?.style?.default_style_zh || '').trim();
-    // 默认一条分镜 = 一次生成的一整段 = 一个镜头（多子分镜会有跳切/人物突变风险）
-    allowMultiBeat = cfg?.universal_omni?.multi_beat === true;
   } catch (_) {}
 
   const chunk = (k, v) => {
@@ -193,6 +204,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   let prevDesc = '(first shot)';
   let nextDesc = '(last shot)';
   let prevUniversalSegment = '';
+  let hasPrevStoryboard = false;
   if (sb.episode_id != null && sb.storyboard_number != null) {
     const prevShot = db
       .prepare(
@@ -205,6 +217,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       )
       .get(sb.episode_id, sb.storyboard_number);
     if (prevShot) {
+      hasPrevStoryboard = true;
       prevDesc =
         (prevShot.action || [prevShot.location, prevShot.time].filter(Boolean).join(' ')).slice(0, 160).trim() ||
         '(first shot)';
@@ -224,24 +237,15 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     // refKey 是稳定的槽位身份（与具体图片 URL 无关）：用于校验「提示词生成后参考槽位是否被改动」。
     slots.push({ num, tag: `@图片${num}`, kind, summary: brief, refKey: refKey || kind });
   };
-  // 衔接首帧（上一镜视频末帧）：由 /storyboards/:id/link-tail-frame 建档并写进 first_frame_image_id。
+  // 上一镜画面（布局参考）：优先上一镜成片末帧，没有成片时取上一镜分镜图。
   // 排在最前（@图片1）：ref2va 里 Picture 1 权重最高，也不会被 max_reference_images 截断丢掉。
-  // 仅在「尾帧衔接」开关（link_tail_prev）打开时才参与：关掉开关后旧记录仍留在库里，
-  // 不能让它继续占 @图片1，否则提示词里会一直引用一张本次生成根本不会传的图。
+  // 槽位只看「开关 + 是否有上一镜」：实际参考图由 /storyboards/:id/link-tail-frame 在生成/提交前补齐，
+  // 这样新建分镜默认勾选时也能先生成带 @图片1 的完整文案，不会因为视频还没生成就丢失槽位。
+  // 关掉开关后旧记录仍留在库里，不能让它继续占 @图片1。
   let hasBridgeFrame = false;
-  if (Number(sb.link_tail_prev) === 1 && sb.first_frame_image_id) {
-    let bridgeFrameRow = null;
-    try {
-      bridgeFrameRow = db
-        .prepare('SELECT id, image_url, local_path FROM image_generations WHERE id = ?')
-        .get(Number(sb.first_frame_image_id));
-    } catch (_) {
-      bridgeFrameRow = null;
-    }
-    if (hasMediaRef(bridgeFrameRow)) {
-      pushSlot('衔接首帧', '上一镜视频末帧（仅用于起幅衔接）', 'bridge');
-      hasBridgeFrame = true;
-    }
+  if (Number(sb.link_tail_prev) === 1 && hasPrevStoryboard) {
+    pushSlot('衔接首帧', '布局参考（优先成片末帧，没有成片时取上一镜分镜图）', 'bridge');
+    hasBridgeFrame = true;
   }
   if (sceneRow && hasMediaRef(sceneRow)) {
     pushSlot('场景', String(sceneRow.location || '').trim() || '场景环境', `scene:${sb.scene_id}`);
@@ -270,10 +274,13 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   const charSlots = slots.filter((s) => s.kind === '角色');
   // 槽位顺序会随「衔接首帧」变化（衔接帧在最前），所以下面一律按 kind 取真实 @图片N，不再硬编码 @图片1/@图片2
   const slotOfKind = (kind) => slots.find((x) => x.kind === kind) || null;
+  // 内部 kind 保留「衔接首帧」兼容旧快照/校验；给模型看的名称改为「上一镜画面」，
+  // 避免模型继续把它当成硬首帧。
+  const slotKindLabel = (kind) => (kind === '衔接首帧' ? '上一镜画面' : kind);
   const bridgeSlotForBind = slotOfKind('衔接首帧');
   const sceneSlotForBind = slotOfKind('场景');
   const sceneHint = sceneSlotForBind ? `${sceneSlotForBind.tag} 是场景/环境，只写环境光影陈设` : '当前没有场景槽位';
-  const bridgeHint = bridgeSlotForBind ? `${bridgeSlotForBind.tag} 是上一镜末帧，只用于起幅接续` : '';
+  const bridgeHint = bridgeSlotForBind ? `${bridgeSlotForBind.tag} 是上一镜画面（布局参考），只用于布局/站位/光影参考` : '';
   const charBindingBlock =
     charSlots.length > 0
       ? [
@@ -328,10 +335,10 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     'CONTINUITY_AND_WARDROBE_RULE（硬性要求）:',
     '- 位置：LAYOUT_CONTRACT 里写明的道具/家具/人物位置必须逐字沿用；同一集同一场景内，同一道具的位置不得改变（除非剧本要求移动，且必须在正文写出移动过程）。',
     '- 位置：文案里指道具时必须同时给出位置（如「你左前方地面、距榻沿一臂的灰陶炭盆」），禁止只写「炭盆」；不得使用「旁边 / 一类」这类模糊方位。',
-    '- 承接：若 PREV_UNIVERSAL_SEGMENT 非空，第一个子分镜必须写成接续上一镜结尾的同一空间、同一站位、同一姿势；除非本镜 LOCATION 与上一镜不同，禁止用「重新起幅/切至新场景」式开场。',
+    '- 承接：若 PREV_UNIVERSAL_SEGMENT 非空，第一个子分镜必须接续上一镜结尾的同一空间、同一站位与同一姿势；除非本镜 LOCATION 与上一镜不同，否则禁止「切至新场景」式开场。可按本镜机位重新起幅，但不得无故改变场景布局、人物站位关系或跳轴。',
     hasBridgeFrame
-      ? '- 承接取景：本镜有「衔接首帧」参考图，第一条子分镜的景别与取景范围必须与上一镜结尾一致（可以更紧推进，不得更松拉远）；景别变大、人物在画面里变小，都会在剪辑点上产生跳帧感。'
-      : '- 承接取景：本镜未启用尾帧衔接（没有衔接首帧参考图），第一条子分镜可重新取景，但仍要承接上一镜结尾的空间与站位。',
+      ? '- 承接取景：本镜有「上一镜画面」布局参考图，只参考其场景陈设、光线方向、机位侧与人物站位；可以重新起幅或改变景别，但不要被上一镜构图锁死。'
+      : '- 承接取景：本镜未启用「参考上一分镜画面」，第一条子分镜可重新取景，但仍要承接上一镜结尾的空间与站位。',
     '- 服装：一律不写（见 APPEARANCE_AND_COSTUME_RULE）；人物外观完全由参考图决定，文字里的任何服装描述都可能覆盖参考图造成换装。',
     '- 道具：子分镜出现道具时，按 PROP_DETAIL 写清外观（材质/颜色/新旧），并绑定对应 @图片N；不要用泛指词（如「手里的东西」）代替。',
     '- 上一镜已持有的道具、已完成的动作（如缝到一半的小衣裳）在本镜延续时必须继续持有/延续，不得凭空消失。',
@@ -361,7 +368,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   } else {
     imageSlotMapBlock = [
       'IMAGE_SLOT_MAP（全能模式提交视频时参考图顺序；正文仅可使用下列占位符，与 API 一致）:',
-      ...slots.map((s) => `${s.tag} = ${s.kind}「${s.summary}」`),
+      ...slots.map((s) => `${s.tag} = ${slotKindLabel(s.kind)}「${s.summary}」`),
     ].join('\n');
     {
       const bridgeSlot = slotOfKind('衔接首帧');
@@ -369,13 +376,13 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       const firstChar = charSlots[0];
       const parts = [];
       if (bridgeSlot) {
-        parts.push(`${bridgeSlot.tag} 是上一镜视频的最后一帧：本镜起幅必须与它**同景别、同构图、同取景范围、同一机位侧、同一光线与陈设位置**（人物在画面中的占比一致），禁止拉远、换景别、扩大取景或重新起幅，也不要复刻它的参考图排版。`);
+        parts.push(`${bridgeSlot.tag} 是上一镜画面，仅作布局参考（优先取上一镜成片末帧，没有成片时取上一镜分镜图）：参考它的场景陈设、光影方向、机位侧与人物站位，不要复刻这一帧，也不要把它当人物外貌参考，本镜可以重新起幅，但空间与站位要接得上。`);
       }
       if (sceneSlot) {
         parts.push(`环境、光影与陈设定性参考 ${sceneSlot.tag}（若为宫格或多画面拼图，禁止成片复刻其分格或并列布局，仅提取空间关系、陈设与光线语义）。`);
       }
-      if (firstChar) parts.push(`人物外貌与动作从 ${firstChar.tag} 起按 CHARACTER_IMAGE_BINDING 对应。`);
-      parts.push('须单镜头完整连续画面。');
+      if (firstChar) parts.push(`人物外貌与动作从 ${firstChar.tag} 起，以对应人物参考图为准。`);
+      parts.push('每个子分镜保持单一连续画面，不得分屏或复刻参考图拼图。');
       line3Required = parts.join('');
     }
   }
@@ -423,13 +430,13 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       : [
           '- 绑定到某张参考图时，只能写 IMAGE_SLOT_MAP 里列出的 @图片N（阿拉伯数字，如 @图片1、@图片2）。',
           '- 禁止用 @场景、@姓名、@林薇、@道具名 等形式指代参考图；需要指图时一律 @图片N。',
-          '- 按 IMAGE_SLOT_MAP 的 kind 分工：「场景」槽位只写环境/光影/陈设；「角色」槽位写外貌与动作；「道具」槽位写外观；「衔接首帧」槽位只写起幅接续，不写外貌，也不要把它当场景或角色。',
+          '- 按 IMAGE_SLOT_MAP 的 kind 分工：「场景」槽位只写环境/光影/陈设；「角色」槽位写外貌与动作；「道具」槽位写外观；「上一镜画面」槽位只作布局/站位/光影参考，不写外貌，也不要把它当场景或角色。',
           '- 场景参考若为四宫格/九宫格等拼图：见 SCENE_REFERENCE_LAYOUT；成片须单镜头连续画面，禁止模仿拼图布局。',
         ]),
     '- 每个 @图片N 与后随的中/英文字之间保留一个半角空格（后处理也会修正，但模型应直接写对）。',
     '- 角色/道具参考图可能是多格设定图（正面/侧面/背面拼在白底上）：只取人物外观与服装，正文里禁止出现「分格/三视图/白底/侧面图」这类版面描述，也不要引导成片复刻参考图排版。',
     hasBridgeFrame
-      ? `- 「衔接首帧」参考图（${(slotOfKind('衔接首帧') || {}).tag || ''}）= 上一镜视频的最后一帧：只用来让本镜起幅接上，禁止复刻它的构图/分镜/文字，也不要把它当新角色或新场景参考；本镜第一条子分镜必须写成「从上一镜结尾的画面接续」。`
+      ? `- 「上一镜画面」参考图（${(slotOfKind('衔接首帧') || {}).tag || ''}）只作布局、站位、光影与机位侧参考，不是本镜的硬首帧：不要复刻它的画面，也不要把参考图排版/宫格复刻进成片；可以重新起幅，但空间与人物站位要接得上。`
       : null,
     '- ORDERED_CHARACTER_NAMES 仅供理解剧情，不得当作图占位符。',
     `有图参考槽位数: ${slots.length}；绑定角色数(含无图): ${charCount}；绑定道具数(含无图): ${propCount}`,
@@ -446,9 +453,13 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     ? [
         'SCENE_REFERENCE_LAYOUT（场景参考图可能是多宫格/多视角拼图，仅作内容与空间参考，成片禁止模仿拼图）:',
         '- 场景槽位（IMAGE_SLOT_MAP 中标为「场景」的那张）常见为四宫格、九宫格或带分割线的多视角场景图：只提取家具、装修、色调、空间关系与光影，不要在提示中引导模型生成「分屏、宫格、多画面并列、复刻参考图网格」。',
-        '- 每一个「分镜k： Tk秒:」所在行的正文里都应点明：单镜头连续画幅、无成片宫格分屏；参考拼图仅用于理解空间与光线。',
+        '- 每一个「分镜k： Tk秒:」所在行的正文里都应点明：每个子分镜保持单一连续画面、无成片宫格分屏；参考拼图仅用于理解空间与光线。',
       ].join('\n')
     : '';
+  const targetAspectBlock = [
+    `TARGET_VIDEO_ASPECT: ${targetVideoAspect}`,
+    'FRAME_ASPECT_RULE（成片画幅优先）: 成片将按 TARGET_VIDEO_ASPECT 输出。分镜图/参考图和 LAYOUT_CONTRACT 可能按项目横屏制作；写正文时按目标画幅取景。若目标是竖屏，保留人物左右关系与连戏，但用适合竖屏的景别、机位距离和构图，确保人物与道具在画面内，不要把 16:9 的横向间距原样照搬。不得改变对白、剧情和人物身份。',
+  ].join('\n');
 
   let episodeScript = '';
   let episodeTableTitle = '';
@@ -465,7 +476,13 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
   }
 
   const forcedM = allowMultiBeat ? null : 1;
-  const mHeuristic = forcedM || Math.min(8, Math.max(1, Math.round(durationSec / 5)));
+  const actionClauseCount = String(sb.action || '')
+    .split(/[，,。；;]/)
+    .map((x) => x.trim())
+    .filter(Boolean).length;
+  const actionBeatHint = actionClauseCount >= 3 ? Math.ceil(actionClauseCount / 2) : 1;
+  const durationBeatHint = Math.max(1, Math.round(durationSec / 5));
+  const mHeuristic = forcedM || Math.min(8, Math.max(1, actionBeatHint, durationBeatHint));
   let shotPacingBlock = '';
   try {
     const all = db
@@ -486,21 +503,23 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
       `TOTAL_CLIP_SECONDS: ${durationLabel}（本条数据库分镜 = 一次成片 API 的整段时长${forcedM ? '；单镜头，不再拆子分镜' : '；下文 M 个子分镜仅为同一时间轴内节拍拆分'}）`,
       forcedM
         ? 'M: 固定为 1（单镜头。本镜=一次生成的一整段，不允许再拆子分镜；要多个镜头请在分镜表里拆成多条）'
-        : `M_HEURISTIC_ONLY: 约 ${mHeuristic}（不得照抄为最终 M；须结合剧本高潮/对白密度/转场/机位与 movement 等自决 1～8 的整数 M）`,
+        : `M_HEURISTIC_ONLY: 约 ${mHeuristic}（动作摘要约 ${actionClauseCount} 个子句、时长 ${durationLabel}s；不得照抄为最终 M，须按独立动作/对白反应自决 1～8。动作多时必须拆成 2–8 拍，禁止为了省事写 M=1）`,
       `SHOT_ORDER: ${ix >= 0 ? ix + 1 : '?'} / ${totalShots}`,
       `SHOT_POSITION_TAG: ${posTag}`,
       chunk('SEGMENT_TITLE_PREV', prevSeg || null),
       chunk('SEGMENT_TITLE_CURRENT', currSeg || null),
       chunk('SEGMENT_TITLE_NEXT', nextSeg || null),
       segChange
-        ? 'BOUNDARY_HINT: 段落标题相对上一镜已变化 → 前几秒侧重空间/情绪铺垫再入冲突（仍在同一镜头内完成）。'
-        : 'BOUNDARY_HINT: 同段落延续 → 保持单镜头，靠运镜与动作推进，不要靠跳切换镜。',
+        ? 'BOUNDARY_HINT: 段落标题相对上一镜已变化 → 前几秒侧重空间/情绪铺垫再入冲突。'
+        : allowMultiBeat
+          ? 'BOUNDARY_HINT: 同段落延续 → 可在同一成片片段内用 1–8 个子分镜节拍推进，必要时用切镜衔接；不要为了「怕跳切」而把多个独立动作硬塞进同一个 beat。'
+          : 'BOUNDARY_HINT: 同段落延续 → 保持单镜头，靠运镜与动作推进，不要靠跳切换镜。',
     ].join('\n');
   } catch (_) {
     shotPacingBlock = [
       'SHOT_PACING_AND_POSITION:',
       `TOTAL_CLIP_SECONDS: ${durationLabel}`,
-      forcedM ? 'M: 固定为 1' : `M_HEURISTIC_ONLY: 约 ${mHeuristic}`,
+      forcedM ? 'M: 固定为 1' : `M_HEURISTIC_ONLY: 约 ${mHeuristic}（动作多时必须拆成 2–8 拍，禁止为了省事写 M=1）`,
     ].join('\n');
   }
 
@@ -547,7 +566,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
         '- 第2行：必须为「生成一个由以下1个分镜组成的视频。」',
         '- 第3行：必须逐字等于 LINE3_REQUIRED（见下）。',
         `- 第4行：以「分镜1： ${durationLabel}秒:」开头，正文控制在 **${singleShotBudget} 字以内**（约 12 字/秒 × ${durationLabel} 秒，含标点）。`,
-        '- 一条连续镜头里只写 **一个主要动作**（可再加一个表情/情绪落点）+ **一条连续运镜链**（起幅→推进→落点，最多两个动作词）；剩余的秒数以光影变化、呼吸、微表情填满。',
+        '- 一条连续镜头里只写 **一个主要动作**（可再加一个表情/情绪落点）+ **一条主运镜方向**（可写起幅/落点措辞，但不得再叠加另一种运镜，例如不能同时跟拍又缓推）；剩余的秒数以光影变化、呼吸、微表情填满。',
         '- 禁止把一条镜头写成“多动作小故事”（如 推门→入内→停在榻前→抬手又收回 = 4 个动作）；这类内容请在分镜表里拆成多条。',
         '- 禁止出现「分镜2」及以后的镜头；禁止跳切、切镜、一段内换空间或换机位。',
         '- 禁止额外说明行、markdown、英文小标题。',
@@ -560,6 +579,8 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
         '- 第3行：必须逐字等于 LINE3_REQUIRED（见下）。',
         '- 第4行到第(3+M)行：依次为「分镜1： T1秒:」「分镜2： T2秒:」…「分镜M： TM秒:」；每行冒号后先写秒数再写该子时段内的动态影像与运镜描写。',
         `- 约束：T1+T2+…+TM 必须严格等于 TOTAL_CLIP_SECONDS（数值与 ${durationLabel} 一致）；每个 Tk>0；子分镜序号连续无跳号。`,
+        '- **M 按内容决定（硬性）**：禁止习惯性写 M=1。同一镜头里如有 2 个及以上必须按顺序完成的独立动作（如推门→挡光→血痕）、需要两次不同机位/运镜阶段，或含对白且需要双方反应，必须拆成 2–8 拍；真正一镜一动作且时长足够才用 M=1。',
+        '- 每个 beat 只有一条主运镜方向；禁止把跟拍+缓推等不同轴向叠进同一个 beat。',
         '- 若 M=1：即仅一行「分镜1： TOTAL秒:」写满整段；若 M>1：每行只覆盖本子时段，前后行衔接成连续时间线，避免剧情跳跃或重复前一行已完成的动作。',
         '- 禁止额外说明行、markdown、英文小标题；禁止把「子分镜」写成多次独立成片 API。',
       ].join('\n');
@@ -576,6 +597,7 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     chunk('EPISODE_TABLE_TITLE', episodeTableTitle),
     imageSlotMapBlock,
     sceneLayoutBlock || null,
+    targetAspectBlock,
     charBindingBlock,
     wardrobeBlock || null,
     propDetailBlock || null,
@@ -598,6 +620,10 @@ function buildUniversalSegmentUserPromptBundle(db, sbId, reqBody, opts = {}) {
     ok: true,
     userPrompt,
     slots,
+    line3Required,
+    multiBeatAllowed: allowMultiBeat,
+    targetVideoAspect,
+    actionClauseCount,
     durationLabel,
     durationSec,
     sbId,

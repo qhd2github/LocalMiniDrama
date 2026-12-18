@@ -28,6 +28,18 @@ test('绑定校验：正常的 @图片N（含 @图片N + 对应人名）通过',
   assert.equal(out.ok, true, out.errors.join('；'));
 });
 
+test('绑定校验：有参考槽位但文案没有任何 @图片N（复制丢 chip）会被拦下', () => {
+  const text = [
+    '画面风格和类型: 真人写实, 电影风格, 高清画质',
+    '生成一个由以下1个分镜组成的视频。',
+    '人物外貌与动作从  起按 CHARACTER_IMAGE_BINDING 对应。须单镜头完整连续画面。',
+    '分镜1： 4秒: 镜头缓推，她看向门口。无对白。',
+  ].join('\n');
+  const out = validateUniversalPromptText(slots344, text, null);
+  assert.equal(out.ok, false);
+  assert.ok(out.errors.some((e) => /没有引用任何 @图片N/.test(e)), out.errors.join('；'));
+});
+
 test('绑定校验：同一 @图片N 被写成另一角色 / 人物起始图号错误会被拦下', () => {
   const text = [
     '画面风格和类型: 真人写实, 电影风格, 高清画质',
@@ -66,6 +78,26 @@ test('绑定校验：生成提示词后参考槽位被改动（快照不一致�
   const out = validateUniversalPromptText(reordered, text, saved);
   assert.equal(out.ok, false);
   assert.ok(out.errors.some((e) => /参考槽位已变化/.test(e)), out.errors.join('；'));
+});
+
+test('绑定校验：上一镜画面槽位只改摘要（布局参考）时兼容旧快照，不误报槽位变化', () => {
+  const oldSlots = [
+    { num: 1, tag: '@图片1', kind: '衔接首帧', summary: '上一镜视频末帧（仅用于起幅衔接）', refKey: 'bridge' },
+    { num: 2, tag: '@图片2', kind: '角色', summary: '阴丽华', refKey: 'character:drama:36' },
+  ];
+  const newSlots = [
+    { num: 1, tag: '@图片1', kind: '衔接首帧', summary: '布局参考（优先成片末帧，没有成片时取上一镜分镜图）', refKey: 'bridge' },
+    { num: 2, tag: '@图片2', kind: '角色', summary: '阴丽华', refKey: 'character:drama:36' },
+  ];
+  const saved = slotsToSnapshot(oldSlots);
+  const text = [
+    '画面风格和类型: 真人写实',
+    '生成一个由以下1个分镜组成的视频。',
+    '@图片1 是上一镜画面，仅作布局参考：优先取上一镜成片末帧，没有成片时取上一镜分镜图。人物外貌与动作从 @图片2 起，以对应人物参考图为准。',
+    '分镜1： 4秒: @图片2 看向门口。无对白。',
+  ].join('\n');
+  const out = validateUniversalPromptText(newSlots, text, saved);
+  assert.equal(out.ok, true, out.errors.join('；'));
 });
 
 test('英文化修复：未授权的 <Subject N> from <Picture M> 回退为 <Picture M>，合法说话人标签保留', () => {

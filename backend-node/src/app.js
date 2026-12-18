@@ -29,6 +29,11 @@ function createApp() {
   const { resumeProcessingVideoGenerations } = require('./services/videoService');
   resumeProcessingVideoGenerations(db, log);
 
+  // 制片单恢复必须放在孤儿任务清理之后：旧进程遗留的任务先被标记失败，
+  // 再由运行中的制片单重新发起步骤。
+  const productionService = require('./services/productionService');
+  productionService.recoverOnStartup(db, log);
+
   const app = express();
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));

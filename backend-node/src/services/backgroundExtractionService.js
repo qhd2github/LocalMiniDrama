@@ -4,6 +4,7 @@ const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
 const sceneService = require('./sceneService');
 const { safeParseAIJSON, extractFirstArray } = require('../utils/safeJson');
+const { dedupeScenesByLocationTime } = require('../utils/sceneDedup');
 
 function normalizeLanguage(language) {
   const lang = (language || '').toString().trim().toLowerCase();
@@ -118,6 +119,20 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
     taskService.updateTaskStatus(db, taskID, 'failed', 0, 'AI提取场景失败: ' + err.message);
     return;
   }
+  // 模型偶尔会把同一地点+时间的多个场拆成多条（并写入各场的临时道具/门灯状态）。
+  // 提示词之外再做一次确定性兜底：同一组合只保留第一条，避免同一背景重复建场景。
+  const rawBackgroundCount = Array.isArray(backgroundsInfo) ? backgroundsInfo.length : 0;
+  backgroundsInfo = dedupeScenesByLocationTime(backgroundsInfo);
+  const deduplicatedCount = rawBackgroundCount - backgroundsInfo.length;
+  if (deduplicatedCount > 0) {
+    log.info('Background extraction deduplicated repeated location+time scenes', {
+      task_id: taskID,
+      episode_id: episodeId,
+      raw: rawBackgroundCount,
+      kept: backgroundsInfo.length,
+      removed: deduplicatedCount,
+    });
+  }
   if (effectiveLanguage === 'zh') {
     const translated = await Promise.all(
       (backgroundsInfo || []).map(async (bg) => {
@@ -159,10 +174,18 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
   taskService.updateTaskResult(db, taskID, {
     scenes,
     count: scenes.length,
+    raw_count: rawBackgroundCount,
+    deduplicated_count: deduplicatedCount,
     episode_id: episodeId,
     drama_id: episode.drama_id,
   });
-  log.info('Background extraction completed', { task_id: taskID, episode_id: episodeId, count: scenes.length });
+  log.info('Background extraction completed', {
+    task_id: taskID,
+    episode_id: episodeId,
+    count: scenes.length,
+    raw_count: rawBackgroundCount,
+    deduplicated_count: deduplicatedCount,
+  });
 }
 
 function extractBackgroundsForEpisode(db, cfg, log, episodeId, model, style, language) {

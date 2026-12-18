@@ -7,6 +7,7 @@ const { flattenModelIds, pickModelId, ARK_RETIRED_VIDEO_MODELS } = require('./mo
 let sharp; try { sharp = require('sharp'); } catch (_) { sharp = null; }
 const { uploadLocalImageToProxy, uploadToImageProxy } = require('./uploadService');
 const imageClient = require('./imageClient');
+const { sanitizeVideoStyleText } = require('../utils/videoStyleSanitize');
 const {
   clampToGeminiImageAspectRatio,
   clampToViduAspectRatio,
@@ -4191,6 +4192,7 @@ function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
     override: '',
     emptyScene: false,
     location: '',
+    time: '',
   };
   if (!db || !storyboardId) return out;
   const hasImg = (r) => !!(r && (String(r.local_path || '').trim() || String(r.image_url || '').trim()));
@@ -4206,16 +4208,18 @@ function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
   let sbId = Number(storyboardId);
   if (!Number.isFinite(sbId)) return out;
   try {
-    const sb = db.prepare('SELECT scene_id, characters, location, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
+    const sb = db.prepare('SELECT scene_id, characters, location, time, h3_prompt_override FROM storyboards WHERE id = ?').get(sbId);
     if (!sb) return out;
     out.storyboardId = sbId;
-    out.override = String(sb.h3_prompt_override || '').trim();
+    out.override = normalizeH3OverrideText(sb.h3_prompt_override);
     out.location = String(sb.location || '').trim();
+    out.time = String(sb.time || '').trim();
     const roles = [];
     const names = [];
     const appearances = [];
     if (sb.scene_id) {
-      const sc = db.prepare('SELECT location, local_path, image_url FROM scenes WHERE id = ?').get(sb.scene_id);
+      const sc = db.prepare('SELECT location, local_path, image_url, time FROM scenes WHERE id = ?').get(sb.scene_id);
+      if (sc && !out.time) out.time = String(sc.time || '').trim();
       if (hasImg(sc)) {
         roles.push('environment');
         names.push(String(sc.location || '').trim().slice(0, 16));
@@ -4296,7 +4300,7 @@ function resolveH3RefContext(db, storyboardId, refCount, opts = {}) {
       )
       .get(sbId);
     const cfg = mergeCfgStyleWithDrama(loadConfig(), dramaRow || {});
-    out.styleEn = String(cfg?.style?.default_style_en || cfg?.style?.default_style || '').trim();
+    out.styleEn = sanitizeVideoStyleText(String(cfg?.style?.default_style_en || cfg?.style?.default_style || '').trim());
   } catch (_) {}
   return out;
 }
@@ -4486,6 +4490,7 @@ async function refreshH3EnglishCache(db, log, storyboardId, opts = {}) {
   const rewritten = await rewriteH3BodyEnglish(db, log, {
     draftBody: preview.body_auto,
     draftSound: preview.sound_auto,
+    draftMusic: preview.music_auto || '',
     durationSec: preview.duration_sec || opts.duration,
     emptyScene: preview.empty_scene,
     outdoor: preview.outdoor,
@@ -4540,6 +4545,7 @@ async function resolveH3EnglishSubmitted(db, log, opts = {}) {
   const rewritten = await rewriteH3BodyEnglish(db, log, {
     draftBody: opts.draftBody,
     draftSound: opts.draftSound,
+    draftMusic: opts.draftMusic,
     durationSec: opts.durationSec,
     emptyScene: opts.emptyScene,
     outdoor: opts.outdoor,
@@ -4609,8 +4615,15 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
   const sb = db.prepare('SELECT * FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(storyboardId);
   if (!sb) return { ok: false, error: '分镜不存在' };
 
-  // 预览要和真实提交一致：有衔接首帧（上一镜末帧）时，它在参考图第 1 张，roles 首位是 bridge
-  const bridgeFirst = !!sb.first_frame_image_id;
+  // 预览要和真实提交一致：开启「参考上一分镜画面」且有上一镜时，布局参考在参考图第 1 张，roles 首位是 bridge。
+  // 不能只看 first_frame_image_id：开关关闭后旧图还在库里，但它不再参与本次提交。
+  let hasPrevStoryboard = false;
+  try {
+    hasPrevStoryboard = !!(sb.episode_id != null && sb.storyboard_number != null
+      && db.prepare('SELECT 1 FROM storyboards WHERE episode_id = ? AND storyboard_number < ? AND deleted_at IS NULL LIMIT 1')
+        .get(sb.episode_id, sb.storyboard_number));
+  } catch (_) {}
+  const bridgeFirst = Number(sb.link_tail_prev) === 1 && hasPrevStoryboard;
   const ctx = resolveH3RefContext(db, storyboardId, 0, { bridgeFirst });
   const refCount = ctx.roles.length;
   const durationSec = Number(opts.duration) > 0 ? Number(opts.duration) : Number(sb.duration) || 5;
@@ -4654,6 +4667,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
             durationSec,
             emptyScene: ctx.emptyScene,
             outdoor: h3U.looksOutdoor(ctx.location),
+            timeOfDay: ctx.time,
           })
         : (() => {
             const mode = h3U.h3ModeFor({
@@ -4668,6 +4682,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
               pictureCount: refCount,
               emptyScene: ctx.emptyScene,
               outdoor: h3U.looksOutdoor(ctx.location),
+              timeOfDay: ctx.time,
             });
             return { ok: true, mode: r.mode, promptText: r.prompt, warnings: r.warnings };
           })();
@@ -4702,6 +4717,7 @@ async function buildH3PromptPreview(db, opts = {}, log = null) {
     durationSec,
     emptyScene: ctx.emptyScene,
     outdoor: h3U.looksOutdoor(ctx.location),
+    timeOfDay: ctx.time,
   });
   return finalizeH3Preview(db, lg, {
     ok: out.ok !== false,
@@ -4749,14 +4765,21 @@ function hasTextModel(db) {
 /**
  * 英文化模型有时会擅自引入 <Subject N>（编号与 subject_definitions 不一致，造成人物互换）。
  * 只允许草稿里本来就存在的 <Subject N>（如台词说话人）；
- * 把 "<Subject N> from <Picture M>" 这种错配修回 <Picture M>，其余未授权的新增判失败并回退中文稿。
+ * 参考图范围内新增的 <Subject N> 统一规范回 <Picture N>（H3 里两者指向同一张参考图），
+ * 避免仅仅因为标签写法不同就整段回退中文稿——中文稿交给 H3 时，音频通道会把中文描述当台词念出来。
+ * 只有超出参考图范围、无法对应任何图片的 <Subject N> 才判失败。
  */
-function repairH3SubjectRefs(draftBody, rewrittenBody) {
+function repairH3SubjectRefs(draftBody, rewrittenBody, opts = {}) {
   const allowed = new Set(
     [...String(draftBody || '').matchAll(/<Subject\s+(\d+)>/g)].map((m) => m[1])
   );
+  const subjectDefinitions = String(opts.subjectDefinitions || '');
+  const defIndexes = [...subjectDefinitions.matchAll(/<Picture\s+(\d+)>/g)].map((m) => Number(m[1]));
+  const maxRef = Number(opts.refCount) > 0
+    ? Number(opts.refCount)
+    : (defIndexes.length ? Math.max(...defIndexes) : 0);
   let repaired = 0;
-  const body = String(rewrittenBody || '').replace(
+  let body = String(rewrittenBody || '').replace(
     /<Subject\s+(\d+)>\s+from\s+(<Picture\s+\d+>)/gi,
     (m, n, pic) => {
       if (allowed.has(n)) return m;
@@ -4764,6 +4787,16 @@ function repairH3SubjectRefs(draftBody, rewrittenBody) {
       return pic;
     }
   );
+  // 未被草稿使用过的 <Subject N>：在参考图范围内改成 <Picture N>，保持同一张图的引用关系
+  body = body.replace(/<Subject\s+(\d+)>/g, (m, n) => {
+    if (allowed.has(n)) return m;
+    const idx = Number(n);
+    if (idx >= 1 && idx <= maxRef) {
+      repaired += 1;
+      return `<Picture ${idx}>`;
+    }
+    return m;
+  });
   const bad = [
     ...new Set(
       [...body.matchAll(/<Subject\s+(\d+)>/g)]
@@ -4797,18 +4830,21 @@ async function rewriteH3BodyEnglish(db, log, opts = {}) {
     `DURATION_SECONDS: ${durationSec}`,
     'HARD RULES (violating any rule makes the output unusable):',
     '- Keep every reference label exactly as given: <Subject N>, <Picture N>. Do not add, remove, renumber or translate them. Do not introduce any <Subject N> label that did not already appear in CURRENT DRAFT.',
+    '- CURRENT DRAFT refers to reference pictures with <Picture N>; keep those <Picture N> labels as-is. <Subject N> is only valid where the draft already uses it for a speaker (with (Sx)). NEVER rewrite a <Picture N> into <Subject N>, even though subject_definitions also mention <Subject N>.',
+    '- Body and soundscape must be 100% English: use NO Chinese characters outside <d>...</d>. Convert Chinese character/place/prop names to pinyin or an English description (e.g. 阿溜 -> A-Liu, 大黄 -> Da-Huang, 范家破院 -> the Fan family courtyard). Chinese text is allowed ONLY inside <d>[Chinese] ...</d> dialogue.',
     '- Reference mapping (from subject_definitions; use it only to keep names right, NEVER invent or renumber a <Subject N>):',
     String(opts.subjectDefinitions || '').trim().slice(0, 3000)
       || '(no <Subject N> definitions in this mode: do not write any <Subject N> label in the body)',
     '- Keep the shot markers exactly as given: "[Shot 1]" for the first shot without a timestamp; later shots keep their original "[Shot N] At MM:SS.mmm," values character-for-character. Same shot count, same times.',
     '- Dialogue: preserve the quoted content verbatim inside <d>[Chinese] ...</d> (never translate it). Keep the speaker IDs (S1), (S2) and the wording "says" / "says in an off-screen voiceover". Never invent dialogue.',
+    '- Dialogue words appear exactly once, only inside <d>[Chinese] ...</d>. Never repeat, quote or paraphrase any of those words in the body action, performance, camera or environmental descriptions, nor in overall_soundscape. To refer to the line timing, use only temporal anchors such as "as the line ends", "midway through the second half", or "on the final word".',
     '- Camera motion must use the official vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise - optionally with "with small amplitude"/"with large amplitude" and "at slow speed"/"at fast speed". Do not guess directions that the draft does not state.',
     '- Keep the exact actions, props, positions and lighting of the draft. Do NOT add people, do not add plot, do not drop described details.',
     opts.emptyScene
       ? '- This is an empty establishing shot: explicitly state that no people appear and no human figure enters the frame.'
       : null,
-    '- overall_soundscape: 1-4 English sentences about ambience, physical action sounds and non-verbal human sounds. Never repeat dialogue. Write "No voices." when nobody speaks. Do not mention background music.',
-    '- non_diegetic_music: 1-3 English sentences about instrumentation, tempo and intensity (e.g. "Sparse low strings enter slowly, restrained."). Write N/A when the draft asks for no music (无配乐) or the clip needs none. Never put dialogue or ambience here.',
+    '- overall_soundscape: 1-4 English sentences about ambience, physical action sounds and non-verbal human sounds. Never repeat or echo any word from the dialogue. When nobody speaks, write "No voices."; when the draft has dialogue, end with "Only the listed dialogue is voiced; no additional narration or voiceover." Do not mention background music. NEVER quote prompt instructions, camera directions or on-screen text as speech; the only spoken text allowed is the dialogue inside <d>...</d>.',
+    '- non_diegetic_music: 1-3 English sentences about instrumentation, tempo and intensity (e.g. "Sparse low strings enter slowly, restrained."). If CURRENT_MUSIC is provided and is not 无配乐/N/A, you MUST translate it into English and NEVER output N/A: the requested music must not be dropped. Write N/A only when the draft explicitly asks for no music (无配乐) or no music is requested at all. Never put dialogue or ambience here.',
     'OUTPUT JSON SHAPE: {"body": "<English prose with the same [Shot N] markers, no section labels>", "soundscape": "<English sentences>", "music": "<English sentences or N/A>"}',
     '',
     'CURRENT DRAFT (may contain Chinese; keep its facts):',
@@ -4852,7 +4888,9 @@ ${opts.draftMusic}` : null,
     if (log && log.warn) log.warn('[H3] 英文化未返回可解析 JSON，回退中文提示词');
     return null;
   }
-  const fixed = repairH3SubjectRefs(draftBody, String(parsed.body).trim());
+  const fixed = repairH3SubjectRefs(draftBody, String(parsed.body).trim(), {
+    subjectDefinitions: opts.subjectDefinitions || '',
+  });
   if (fixed.repaired > 0 && log && log.info) {
     log.info('[H3] 英文化修正了未授权的 <Subject N> 引用', { repaired: fixed.repaired });
   }
@@ -4900,9 +4938,70 @@ async function rewriteH3PromptEnglish(db, log, opts = {}) {
   return { ok: true, ...assembleH3Prompt(preview, rewritten), english: true };
 }
 
+/** 配乐占位值：这些写法都等于“没有配乐”，不能写进 H3 的 non_diegetic_music。 */
+function normalizeH3Music(value) {
+  const s = String(value || '').trim();
+  if (!s) return '';
+  if (/^(?:n\/a|none|na|无|无配乐|无音乐|没有配乐|不需要配乐)[。.!！\s]*$/i.test(s)) return '';
+  return s;
+}
+
+/**
+ * 英文化模型有时把文案里已经写明的配乐改写成 N/A。配乐是用户明确要求的声音内容，
+ * 不能在重写阶段被悄悄丢掉：英文化没给有效配乐时回退到文案 `配乐：` 行的原值。
+ */
+function resolveH3Music(rewrittenMusic, draftMusic) {
+  return normalizeH3Music(rewrittenMusic) || normalizeH3Music(draftMusic) || 'N/A';
+}
+
+/**
+ * H3 手工覆盖文本规范化。
+ * 前端的 H3 详情对话框展示/保存的是六段可读文本（Ref2VA）或三字段文本（base），
+ * 但真正提交给 ComfyUI H3 节点的是结构化 JSON。两种来源都接受，可读文本会转成 JSON。
+ */
+function normalizeH3OverrideText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('{')) {
+    try {
+      if (JSON.parse(raw) && typeof JSON.parse(raw) === 'object') return raw;
+    } catch (_) {}
+    return raw;
+  }
+  const fullLabels = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
+  const baseLabels = ['integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music'];
+  const parseSections = (labels) => {
+    const out = {};
+    let cur = null;
+    let buf = [];
+    const flush = () => {
+      if (cur) out[cur] = buf.join('\n').trim();
+    };
+    for (const line of raw.split(/\r?\n/)) {
+      const m = line.match(/^\s*([a-z_]+)\s*:\s*(.*)$/);
+      if (m && labels.includes(m[1])) {
+        flush();
+        cur = m[1];
+        buf = [m[2] || ''];
+      } else if (cur) {
+        buf.push(line);
+      }
+    }
+    flush();
+    return out;
+  };
+  const full = parseSections(fullLabels);
+  if (fullLabels.every((k) => typeof full[k] === 'string' && full[k].trim())) return JSON.stringify(full);
+  const base = parseSections(baseLabels);
+  if (baseLabels.every((k) => typeof base[k] === 'string' && base[k].trim())) return JSON.stringify(base);
+  return raw;
+}
+
 /** 用英文正文/声音回填结构段（subject_definitions 等保持代码生成） */
 function assembleH3Prompt(preview, rewritten) {
   const h3U = require('./h3UniversalPrompt');
+  const hasDialogue = /<d>[\s\S]*?<\/d>/.test(String(rewritten.body || ''));
+  const soundscape = h3U.withVoiceDirection(rewritten.soundscape, hasDialogue);
   if (preview.mode === 'Ref2VA') {
     let json = {};
     try {
@@ -4911,17 +5010,19 @@ function assembleH3Prompt(preview, rewritten) {
     const out = {
       ...json,
       detailed_description: rewritten.body,
-      overall_soundscape: rewritten.soundscape,
-      // 配乐：英文化结果说了算；没给就用文案 `配乐：` 行解析出的值，最后才是 N/A
-      non_diegetic_music: rewritten.music || json.non_diegetic_music || 'N/A',
+      overall_soundscape: soundscape,
+      // 配乐：英文化结果优先；但它把已请求的配乐写成 N/A/空时，用文案 `配乐：` 行解析出的值兜底
+      non_diegetic_music: resolveH3Music(rewritten.music, json.non_diegetic_music),
     };
     return { mode: 'Ref2VA', prompt: h3U.formatRef2vaText(out), json: JSON.stringify(out) };
   }
   const alignLine = String(preview.prompt || '').split('\n')[0].trim();
   const head = /^(For the target video|How the reference pictures align)/.test(alignLine) ? `${alignLine}\n\n` : '';
+  const draftMusicMatch = String(preview.prompt || '').match(/non_diegetic_music:\s*([^\n]+)/);
+  const draftMusic = preview.music_auto || (draftMusicMatch ? draftMusicMatch[1].trim() : '');
   return {
     mode: preview.mode,
-    prompt: `${head}integrated_multimodal_description: ${rewritten.body}\n\noverall_soundscape: ${rewritten.soundscape}\n\nnon_diegetic_music: ${(rewritten.music && rewritten.music.trim()) || 'N/A'}`,
+    prompt: `${head}integrated_multimodal_description: ${rewritten.body}\n\noverall_soundscape: ${soundscape}\n\nnon_diegetic_music: ${resolveH3Music(rewritten.music, draftMusic)}`,
   };
 }
 
@@ -4967,6 +5068,64 @@ async function comboOptions(comfy, config, classType, inputName) {
   }
 }
 
+/**
+ * 上传给 ComfyUI 前压缩参考图（只改上传副本，不改原图/存储）。
+ *
+ * H3 参考节点本来就会把图缩到 image_max_side，但角色参考图可能是 3072×5472、单张近 20MB 的 PNG，
+ * 5 张图要上传 40MB+，远端 ComfyUI 上传会拖到数分钟甚至超时。这里提前缩到最终视频的长边，
+ * 无 alpha 的图转 JPEG q90；有 alpha 的保留 PNG。小图、小文件原样返回。
+ */
+async function prepareComfyReferenceImageUpload(buffer, opts = {}) {
+  const ext = String(opts.ext || '.png').toLowerCase();
+  const mimeType = String(opts.mimeType || 'image/png');
+  const unchanged = { buffer, ext, mimeType, changed: false };
+  if (!sharp || !buffer || !buffer.length) return unchanged;
+  const maxLongSide = Number(opts.maxLongSide);
+  const reencodeBytes = Number(opts.reencodeBytes) > 0 ? Number(opts.reencodeBytes) : 2 * 1024 * 1024;
+  let meta;
+  try {
+    meta = await sharp(buffer, { failOn: 'none' }).metadata();
+  } catch (_) {
+    return unchanged;
+  }
+  const width = Number(meta.width) || 0;
+  const height = Number(meta.height) || 0;
+  if (!width || !height) return unchanged;
+  const longSide = Math.max(width, height);
+  const needResize = Number.isFinite(maxLongSide) && maxLongSide > 0 && longSide > maxLongSide;
+  if (!needResize && buffer.length <= reencodeBytes) return unchanged;
+  try {
+    let pipeline = sharp(buffer, { failOn: 'none' }).rotate();
+    if (needResize) {
+      pipeline = pipeline.resize({
+        width: Math.round(maxLongSide),
+        height: Math.round(maxLongSide),
+        fit: 'inside',
+        withoutEnlargement: true,
+        kernel: 'lanczos3',
+      });
+    }
+    const keepAlpha = !!meta.hasAlpha;
+    const out = keepAlpha
+      ? await pipeline.png({ compressionLevel: 9 }).toBuffer()
+      : await pipeline.jpeg({ quality: 90, mozjpeg: true }).toBuffer();
+    if (!out.length) return unchanged;
+    // 没有缩小尺寸时，重编码未必更小；不值得为了压缩而变大。
+    if (!needResize && out.length >= buffer.length) return unchanged;
+    return {
+      buffer: out,
+      ext: keepAlpha ? '.png' : '.jpg',
+      mimeType: keepAlpha ? 'image/png' : 'image/jpeg',
+      changed: true,
+      originalBytes: buffer.length,
+      originalSize: `${width}x${height}`,
+      bytes: out.length,
+    };
+  } catch (_) {
+    return unchanged;
+  }
+}
+
 async function callComfyUIVideoApi(db, config, log, opts) {
   const comfy = require('./comfyuiClient');
   const workflowStore = require('./comfyuiWorkflow');
@@ -5004,6 +5163,8 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   let h3Flavor = h3FlavorOf(parsed);
   // H3 提示词默认走英文（官方规范）；显式设置 h3_english_prompt=false 可关闭
   const englishOn = String(settings.h3_english_prompt) !== 'false';
+  const { width, height } = computeComfyVideoSize(aspect_ratio, resolution, settings);
+  const h3RefMaxLongSide = h3Flavor ? Math.max(width, height) : 0;
 
   const uploadRef = async (ref, tag) => {
     if (!ref) return null;
@@ -5014,10 +5175,34 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         return null;
       }
       const ext = (String(ref).match(/\.(png|jpe?g|webp|bmp)$/i) || ['.png'])[0].toLowerCase();
+      const mimeType = workflowStore.guessMimeFromName(ext);
+      let uploadBuffer = buffer;
+      let uploadExt = ext;
+      let uploadMime = mimeType;
+      if (h3RefMaxLongSide) {
+        const prepared = await prepareComfyReferenceImageUpload(buffer, {
+          ext,
+          mimeType,
+          maxLongSide: h3RefMaxLongSide,
+        });
+        if (prepared.changed) {
+          uploadBuffer = prepared.buffer;
+          uploadExt = prepared.ext;
+          uploadMime = prepared.mimeType;
+          log.info('[ComfyUI视频] 参考图上传前已缩小（只改上传副本）', {
+            video_gen_id,
+            tag,
+            from: prepared.originalSize,
+            original_kb: Math.round(prepared.originalBytes / 1024),
+            uploaded_kb: Math.round(prepared.bytes / 1024),
+            format: prepared.mimeType,
+          });
+        }
+      }
       const uploaded = await comfy.uploadImage(config, {
-        buffer,
-        filename: `lmd_v${video_gen_id || 'x'}_${tag}${ext}`,
-        mimeType: workflowStore.guessMimeFromName(ext),
+        buffer: uploadBuffer,
+        filename: `lmd_v${video_gen_id || 'x'}_${tag}${uploadExt}`,
+        mimeType: uploadMime,
       });
       return uploaded.name;
     } catch (e) {
@@ -5098,8 +5283,6 @@ async function callComfyUIVideoApi(db, config, log, opts) {
   const bridgeFirst = !!(opts.bridge_continuation && firstRef && refNames.length > 0 && requestedRefs[0] === firstRef);
   const h3Ctx = resolveH3RefContext(db, opts.storyboard_id, refNames.length, { bridgeFirst });
 
-  const { width, height } = computeComfyVideoSize(aspect_ratio, resolution, settings);
-
   // 全能文案引用图与所选参考图数量不一致 → 直接报错，不提交生成
   const h3RefUtil = require('./h3UniversalPrompt');
   const referenced = h3RefUtil.extractRefIndexes(prompt);
@@ -5110,9 +5293,9 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         error: `全能文案引用了 ${referenced.filter((n) => n > refNames.length).map((n) => '@图片' + n).join('、')}，`
           + `但本次只提交了 ${refNames.length} 张参考图：`
           + (h3Ctx.names && h3Ctx.names.length
-            ? h3Ctx.names.slice(0, refNames.length).map((nm, i) => `@图片${i + 1}=${h3Ctx.roles[i] === 'environment' ? '场景' : h3Ctx.roles[i] === 'prop' ? '道具' : '角色'}「${nm || '?'}」`).join('、')
+            ? h3Ctx.names.slice(0, refNames.length).map((nm, i) => `@图片${i + 1}=${h3Ctx.roles[i] === 'environment' ? '场景' : h3Ctx.roles[i] === 'prop' ? '道具' : h3Ctx.roles[i] === 'bridge' ? '上一镜画面' : '角色'}「${nm || '?'}」`).join('、')
             : '（无）')
-          + '。多出来的编号通常是：① 衔接首帧（上一镜末帧，需要在本镜打开「尾帧衔接」且上一镜已有视频）；② 某个角色/道具没关联或没上图；③ 参考图超过工作流槽位被截断。补齐图片或改掉文案里的 @图片N 后再生成。',
+          + '。多出来的编号通常是：① 上一镜画面（布局参考，需要在本镜打开「参考上一分镜画面」且上一镜已有分镜图或成片）；② 某个角色/道具没关联或没上图；③ 参考图超过工作流槽位被截断。补齐图片或改掉文案里的 @图片N 后再生成。',
       };
     }
   }
@@ -5176,12 +5359,14 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         pictureCount: pictureNames.length,
         emptyScene: h3Ctx.emptyScene,
         outdoor: h3U.looksOutdoor(h3Ctx.location),
+        timeOfDay: h3Ctx.time,
       });
       positivePrompt = converted.prompt;
       if (englishOn) {
         const plainPrompt = String(converted.prompt);
         const bodyAuto = plainPrompt.match(/integrated_multimodal_description: ([\s\S]*?)\s+overall_soundscape:/);
         const soundAuto = plainPrompt.match(/overall_soundscape: ([\s\S]*?)\s+non_diegetic_music:/);
+        const musicAuto = plainPrompt.match(/non_diegetic_music: ([^\n]*)/);
         const submitted = await resolveH3EnglishSubmitted(db, log, {
           storyboard_id: h3Ctx.storyboardId,
           mode,
@@ -5191,6 +5376,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
           names: h3Ctx.names,
           draftBody: bodyAuto ? bodyAuto[1] : converted.prompt,
           draftSound: soundAuto ? soundAuto[1] : '',
+          draftMusic: musicAuto ? musicAuto[1].trim() : '',
           emptyScene: h3Ctx.emptyScene,
           outdoor: h3U.looksOutdoor(h3Ctx.location),
         });
@@ -5210,6 +5396,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         durationSec: secondsParam,
         emptyScene: h3Ctx.emptyScene,
         outdoor: h3U.looksOutdoor(h3Ctx.location),
+        timeOfDay: h3Ctx.time,
       });
       if (converted.ok) {
         positivePrompt = converted.promptJson;
@@ -5227,6 +5414,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
             names: h3Ctx.names,
             draftBody: autoJson.detailed_description || '',
             draftSound: autoJson.overall_soundscape || '',
+            draftMusic: autoJson.non_diegetic_music || '',
             emptyScene: h3Ctx.emptyScene,
             outdoor: h3U.looksOutdoor(h3Ctx.location),
           });
@@ -5290,6 +5478,7 @@ async function callComfyUIVideoApi(db, config, log, opts) {
         pictureCount: picCount,
         emptyScene: h3Ctx.emptyScene,
         outdoor: h3U.looksOutdoor(h3Ctx.location),
+        timeOfDay: h3Ctx.time,
       });
       positivePrompt = converted.prompt;
       if (englishOn) {
@@ -6367,6 +6556,7 @@ module.exports = {
   clearStaleRefSlots,
   buildH3PromptPreview,
   assembleH3Prompt,
+  normalizeH3OverrideText,
   repairH3SubjectRefs,
   rewriteH3PromptEnglish,
   refreshH3EnglishCache,
@@ -6375,6 +6565,7 @@ module.exports = {
   pollComfyUIVideoTask,
   computeComfyVideoSize,
   pinH3ImageMaxSide,
+  prepareComfyReferenceImageUpload,
   h3AspectRatioLabel,
   h3MegapixelsForResolution,
   pollVideoTask,

@@ -27,15 +27,19 @@ test('applyBatchNumbering：不足 N 条时全保留；非法入参安全', () =
 });
 
 test('buildBatchContinueBlock：带上已有分镜摘要与本批条数/镜号范围', () => {
-  const block = sb.buildBatchContinueBlock({ rows: ROWS, batchN: 5, appendFrom: 2, includeNarration: true });
+  const block = sb.buildBatchContinueBlock({ rows: ROWS, batchN: 5, appendFrom: 2, includeNarration: true, scriptTail: '△ 结尾事件，画面浮现四个大字。' });
   assert.match(block, /EXISTING_STORYBOARDS（本集已生成 2 条/);
   assert.match(block, /#1｜标题：开场｜动作：推门而入｜台词：谁？/);
-  assert.match(block, /只输出接下来的 5 条分镜/);
-  assert.match(block, /镜号从 3 开始，连续递增到 7/);
+  assert.match(block, /最多输出接下来的 5 条分镜/);
+  assert.match(block, /5 是上限不是目标/);
+  assert.match(block, /镜号从 3 开始连续递增/);
   assert.match(block, /输出空数组/);
-  // 剧情完整优先：不许为凑条数压缩剧情 / 跳到后面
+  assert.match(block, /禁止编造剧本里没有的台词、动作、角色、后续剧情/);
+  assert.match(block, /SCRIPT_TAIL/);
+  assert.match(block, /△ 结尾事件，画面浮现四个大字。/);
+  // 剧情完整优先：不许为凑条数压缩/编造剧情 / 跳到后面
   assert.match(block, /剧情完整优先/);
-  assert.match(block, /不要为了凑条数压缩剧情/);
+  assert.match(block, /不能为凑条数压缩、拖长或编造剧情/);
   assert.match(block, /若干日后/);
   // 不许跨幕求快 + 同幕优先（用户反馈：5 条直接跳到第三幕，剧情被压缩）
   assert.match(block, /不许跨幕求快/);
@@ -57,6 +61,32 @@ test('buildBatchContinueBlock：带出「当前第几幕」上下文，续写先
 test('buildBatchContinueBlock：没有已有分镜时从开头写；batchN=0 返回空串', () => {
   const first = sb.buildBatchContinueBlock({ rows: [], batchN: 5, appendFrom: 0 });
   assert.match(first, /本集还没有分镜，从剧本开头开始/);
-  assert.match(first, /镜号从 1 开始，连续递增到 5/);
+  assert.match(first, /镜号从 1 开始连续递增/);
   assert.equal(sb.buildBatchContinueBlock({ rows: ROWS, batchN: 0, appendFrom: 2 }), '');
+});
+
+test('checkScriptAlreadyCovered：无分镜时不烧模型；模型判定 covered 时返回 true', async () => {
+  const aiClient = require('../src/services/aiClient');
+  const orig = aiClient.generateText;
+  const noopLog = { info() {}, warn() {}, error() {} };
+  try {
+    let called = 0;
+    aiClient.generateText = async () => {
+      called++;
+      return '{"covered":true,"reason":"剧本结尾已出现"}';
+    };
+    const empty = await sb.checkScriptAlreadyCovered(null, noopLog, { scriptContent: '剧本', existingRows: [] });
+    assert.equal(empty.covered, false);
+    assert.equal(empty.skipped, true);
+    assert.equal(called, 0, '没有已生成分镜时不应该调用文本模型');
+
+    const res = await sb.checkScriptAlreadyCovered(null, noopLog, {
+      scriptContent: '剧本结尾：铜锣扣头。',
+      existingRows: [{ storyboard_number: 32, action: '铜锣扣在阿溜头上' }],
+    });
+    assert.equal(res.covered, true);
+    assert.equal(called, 1);
+  } finally {
+    aiClient.generateText = orig;
+  }
 });

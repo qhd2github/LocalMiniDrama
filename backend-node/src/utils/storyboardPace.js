@@ -56,7 +56,7 @@ function buildPaceContract(profile, totalSeconds, maxShotSeconds) {
   const total = Number(totalSeconds) > 0 ? Number(totalSeconds) : 0;
   const lines = [
     `【剪辑节奏契约（硬性，优先级高于"每镜时长"）】`,
-    `- 平均每镜 ≈ ${p.avg} 秒；单镜最短 ${Math.min(p.min, hardMax)} 秒、**最长 ${hardMax} 秒**（短剧一个 beat 只做一个动作）。`,
+    `- 平均每镜 ≈ ${p.avg} 秒；无对白动作镜最短 ${Math.min(p.min, hardMax)} 秒、**最长 ${hardMax} 秒**；含对白镜以 4.5 字/秒读完台词为准，最长 15 秒（一句台词不要拆断）。`,
     `- 每 30 秒至少 ${p.cutsPer30s} 个切点（即平均不超过 ${(30 / p.cutsPer30s).toFixed(1)} 秒切一次）。`,
     `- **禁止把所有镜头都写成同一个时长**；对话密集处 2~4 秒正反打快切，情绪落点用一个 ${Math.max(3, hardMax - 1)}~${hardMax} 秒的镜头压住。`,
     `- **景别必须有阶梯与对比**：建立/转场用远景或大远景，交互用中景，情绪与细节必须用近景或特写；同一景别禁止连续出现 2 次。`,
@@ -97,7 +97,11 @@ function analyzeRhythm(shots, opts = {}) {
   const wides = types.filter((t) => t === '远景' || t === '大远景').length;
   const cutsPer30s = total > 0 ? (count / total) * 30 : 0;
 
-  const overMax = durations.filter((d) => d > maxShotSeconds).length;
+  const overMax = list.filter((s) => {
+    const dur = Number(s.duration) || 0;
+    const hasDialogue = String(s.dialogue || '').trim().length > 0;
+    return dur > maxShotSeconds && !hasDialogue;
+  }).length;
   let typed = 0;
   try {
     const shotLibrary = require('./shotLibrary');

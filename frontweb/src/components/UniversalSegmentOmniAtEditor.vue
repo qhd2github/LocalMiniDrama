@@ -10,6 +10,7 @@
       @blur="onBlur"
       @keydown="onKeydown"
       @paste="onPaste"
+      @copy="onCopy"
       @compositionstart="composing = true"
       @compositionend="composing = false"
     />
@@ -61,7 +62,7 @@ import { DocumentCopy } from '@element-plus/icons-vue'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
-  /** { index: number, kind: 'scene'|'character'|'prop', name: string, thumbUrl: string }[] */
+  /** { index: number, kind: 'bridge'|'scene'|'character'|'prop', name: string, thumbUrl: string }[] */
   slots: { type: Array, default: () => [] },
 })
 
@@ -83,6 +84,7 @@ let skipNextModelWatch = false
 const CHIP_CLASS = 'omni-at-chip'
 
 function kindLabel(kind) {
+  if (kind === 'bridge') return '上一镜'
   if (kind === 'scene') return '场景'
   if (kind === 'character') return '角色'
   if (kind === 'prop') return '物品'
@@ -166,6 +168,31 @@ function serializeEditor(el) {
   }
   walk(el)
   return out.replace(/\u00a0/g, ' ')
+}
+
+/** 选中区序列化：把 chip 还原为 @图片N；用于原生 Ctrl+C 复制，避免 chip 被丢掉只剩空格 */
+function serializeSelectionFragment(node) {
+  if (!node) return ''
+  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || ''
+  if (node.nodeType === Node.ELEMENT_NODE && node.classList?.contains(CHIP_CLASS)) {
+    return canonicalAt(node.dataset?.n)
+  }
+  let out = ''
+  for (const child of node.childNodes || []) out += serializeSelectionFragment(child)
+  return out
+}
+
+function onCopy(e) {
+  const el = editorRef.value
+  if (!el) return
+  const sel = (el.ownerDocument?.defaultView || window).getSelection()
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return
+  const range = sel.getRangeAt(0)
+  if (!el.contains(range.commonAncestorContainer)) return
+  const text = serializeSelectionFragment(range.cloneContents()).replace(/\u00a0/g, ' ')
+  if (!text || !e.clipboardData) return
+  e.clipboardData.setData('text/plain', text)
+  e.preventDefault()
 }
 
 function chipCanonicalLength(node) {

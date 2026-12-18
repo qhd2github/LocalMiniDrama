@@ -15,6 +15,23 @@ LocalMiniDrama (本地短剧助手) — an AI-powered local short drama creation
 
 Frontend proxies `/api` and `/static` to backend via Vite config. REST API routes are under `/api/v1/` (e.g. `GET /api/v1/dramas`); health check is `GET /health` on the backend (port 5679).
 
+### Starting Both Services
+
+Run the two dev servers in separate terminals, or use the helper script to open one window per service:
+
+```powershell
+# One-shot on Windows
+.\run_dev.ps1
+
+# Or manually, one terminal each
+cd backend-node && npm run dev   # http://localhost:5679
+cd frontweb && npm run dev       # http://localhost:3013
+```
+
+Verify: `GET http://localhost:5679/health` returns `{"status":"ok",...}` and `http://localhost:3013/` serves the Vite app. Start the backend first so the frontend proxy has something to talk to.
+
+> If Vite fails at startup with `Error: spawn EPERM` from esbuild, the agent/terminal sandbox is blocking child processes — restart the dev server outside the sandbox.
+
 ### Running Tests
 
 ```bash
@@ -36,7 +53,7 @@ cd frontweb && npm run build
 ### Key Development Notes
 
 - Pure JavaScript (no TypeScript) throughout.
-- Backend uses `node --watch` for hot reloading in dev mode (`npm run dev`).
+- Backend hot reload is available via `npm run dev:watch` (`node --watch-path=./src`); `npm run dev` runs without watching.
 - Database is SQLite (embedded via `better-sqlite3`), auto-created in `backend-node/data/`.
 - Migrations run automatically on backend startup (`ensureColumns()`); explicit `npm run migrate` only needed for first-time setup or after adding new migration SQL files.
 - Config file at `backend-node/configs/config.yaml` already exists in the repo — no need to copy from example.

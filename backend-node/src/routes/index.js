@@ -22,6 +22,8 @@ const audioRoutes = require('./audio');
 const promptOverridesRoutes = require('./promptOverrides');
 const sceneModelMapRoutes = require('./sceneModelMap');
 const comfyuiRoutes = require('./comfyui');
+const productionRoutes = require('./productions');
+const episodeSceneRoutes = require('./episodeScenes');
 
 function setupRouter(cfg, db, log) {
   const r = express.Router();
@@ -48,6 +50,7 @@ function setupRouter(cfg, db, log) {
   const assets = assetRoutes(db, log);
   const audio = audioRoutes(db, log, cfg);
   const promptOverrides = promptOverridesRoutes.routes(db, log);
+  const episodeScenes = episodeSceneRoutes(db, log);
 
   // ---------- dramas ----------
   r.get('/dramas', drama.listDramas);
@@ -222,6 +225,10 @@ function setupRouter(cfg, db, log) {
   // 注意：drama.generateStoryboard 已处理所有逻辑（包括参数解析），这里统一使用 drama 模块的实现
   // 之前可能有部分路由指向了 storyboards.episodeStoryboardsGenerate，这可能导致参数解析不一致
   r.post('/episodes/:episode_id/storyboards', drama.generateStoryboard);
+  r.get('/episodes/:episode_id/scenes', episodeScenes.list);
+  r.post('/episodes/:episode_id/scenes/parse', episodeScenes.parse);
+  r.post('/episodes/:episode_id/scenes/:scene_id/groups/:group_index/regenerate', episodeScenes.regenerateGroup);
+  r.put('/episode-scenes/:id', episodeScenes.update);
   r.post('/episodes/:episode_id/props/extract', prop.extractProps);
   r.post('/episodes/:episode_id/characters/extract', stub.episodeCharactersExtract);
   r.get('/episodes/:episode_id/storyboards', storyboards.episodeStoryboardsGet);
@@ -382,6 +389,15 @@ function setupRouter(cfg, db, log) {
   r.post('/agent/approve', agent.approve);
   r.post('/agent/decline', agent.decline);
   r.get('/agent/history', agent.history);
+
+  // ---------- productions（制片单：梗概→成片的服务端流水线）----------
+  const productions = productionRoutes(db, log);
+  r.post('/productions', productions.create);
+  r.get('/productions', productions.list);
+  r.get('/productions/:id', productions.get);
+  r.post('/productions/:id/run', productions.run);
+  r.post('/productions/:id/steps/:stepKey/approve', productions.approve);
+  r.post('/productions/:id/steps/:stepKey/reject', productions.reject);
 
   // 启动时将已有的覆盖加载到 promptI18n 内存缓存
   try {

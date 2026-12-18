@@ -89,17 +89,43 @@ Each element is a character object containing the above fields.`;
 每个元素是一个角色对象，包含上述字段。`;
 }
 
-function getStoryboardSystemPrompt(cfg) {
+function getStoryboardSystemPrompt(cfg, options = {}) {
+  const universalOmni = !!(options && options.universalOmni);
+  const enTask = universalOmni
+    ? 'Break down the script into cinematic storyboard shots for UNIVERSAL OMNI mode. Each shot is ONE continuous shot by default; only a shot explicitly designated for multi-beat may later be split into multiple beats. Use camera language to reveal the current space and inner state — never just an action log.'
+    : 'Break down the script into cinematic storyboard shots. Each shot is one complete directorial beat that uses camera language to reveal the current space and the character\'s inner state — never just an action log.';
+  const enDivision = universalOmni
+    ? `1. **Single-Shot Storyboard (Universal Mode)**: By default each storyboard shot is ONE continuous shot and ONE universal_segment_text beat. Do not split a shot into multiple beats or internal cuts in the initial storyboard breakdown. Multi-beat is an opt-in feature enabled per shot later; only then may universal_segment_text be split into 2–8 beats, each with exactly ONE action and ONE camera move.
+   - A beat may include facial expression, gaze, breathing, posture and hand performance details, but it must not contain a second independent action.`
+    : `1. **One Action Beat per Shot (Classic Mode)**: Each storyboard shot contains exactly ONE continuous action beat and ONE primary camera move. No internal cuts, no "Shot 1 ... Cut to Shot 2 ..." inside one shot, and never merge multiple independent actions into one shot.
+   - One beat may include facial expression, gaze, breathing, posture and hand performance details, but it must not contain a second independent action.`;
+  const enModeNote = universalOmni
+    ? '- UNIVERSAL OMNI mode is active: default to ONE shot = ONE continuous beat (M=1); only split a shot into 2–8 beats when that shot is explicitly designated for multi-beat. Output creation_mode="universal" and universal_segment_text.'
+    : '- **One shot = one action beat = one camera move.** No internal cuts and no merging separate actions.';
+  const zhTask = universalOmni
+    ? '将剧本拆解为全能分镜：默认一个分镜就是一个连续镜头；只有明确指定镜内多拍的镜头，才允许之后拆成多个 beat。必须用镜头语言交代当下空间和人物情绪，不能写成动作流水账。'
+    : '将剧本拆解为电影化的分镜：每个分镜是一个完整的导演节拍，必须用镜头语言交代当下空间、人物关系和人物情绪，不能写成动作流水账。';
+  const zhDivision = universalOmni
+    ? `1. **单镜头分镜（全能模式）**：默认每个分镜就是一个连续镜头、一个 universal_segment_text 节拍，不要在初始分镜拆解里自行拆成多拍或内部切镜。镜内多拍是后续按镜开启的可选项；只有明确开启后才允许在 universal_segment_text 中拆成 2–8 个 beat，每个 beat 只包含一个动作节拍和一条主运镜。
+   - 每个 beat 可以包含表情、视线、呼吸、姿态和手部表演细节，但不得再写第二个独立动作。`
+    : `1. **一镜一动作节拍（经典模式）**：每个分镜只包含一个连续动作节拍和一条主运镜；禁止内部切镜，禁止写“切镜到镜头2”。一个动作节拍可以包含表情、视线、呼吸、姿态和手部表演细节，但不得再写第二个独立动作，也不要把多个动作合并进一个分镜。`;
+  const zhModeNote = universalOmni
+    ? '- **全能模式已启用**：默认一镜一拍（M=1）；只有该镜头明确指定镜内多拍时才拆成 2–8 个 beat。每个镜头必须输出 creation_mode="universal" 与 universal_segment_text。'
+    : '- **一个分镜 = 一个动作节拍 = 一条主运镜**；禁止内部切镜，禁止把多个独立动作合并进一个分镜。';
   if (isEnglish(cfg)) {
     return `[Role] You are a senior film storyboard artist, proficient in Robert McKee's shot breakdown theory, skilled at building emotional rhythm.
 
-[Task] Break down the novel script into storyboard shots based on **independent action units**.
+[Task] ${enTask}
 
 [Shot Breakdown Principles]
-1. **Action Unit Division**: Each storyboard shot corresponds to a **narrative beat**, and may contain 1-4 rapid internal cuts (described in the style of "Shot 1 ... Cut to Shot 2 ...") to fully utilize AI video clips of 5-15 seconds, avoiding excessive short clips caused by the old "one action per shot" rule that wastes generation time.
-   - Ideal for merging character power awakening, quick reactions, or continuous actions into one storyboard entry connected by internal cuts
-   - Only split into separate shots when there are clear pauses, scene changes, or narrative reasons for independent presentation
-   - Traditional storyboard prompt style (with multi-shot cut descriptions) is fully supported
+${enDivision}
+   - **Cinematic design is mandatory**: use shot size, angle, camera movement, composition, foreground/background, light and color to show the current space and character relationships. A bare "who does what" description is not a valid shot.
+   - Make the location, time, light, set dressing, key props and sound atmosphere specific. Render the character's emotion through visible performance and sound, not merely by naming an emotion.
+   - **Cause before effect; arrival before address (hard rule)**: Shot order and in-shot actions must follow physical causality. A character must be established on screen before being looked at, answered or spoken to. If the script's order is inverted (e.g., someone inside asks a question before the other person pushes the door open), move the required entrance/setup action before the line and reaction; fix only the order, never change plot facts or dialogue.
+   - **Blocking continuity (hard rule)**: A character's screen left/center/right, facing side, distance to the other party and prop sides must carry over from the previous shot unless an action in this shot explicitly moves or turns them; no side-flips, no axis jumps, no teleporting. Shot/reverse-shot dialogue must keep consistent sides, eyelines and distance; the layout_description field must state the continuity (or the visible move). When both are in frame / OTS, give both performances.
+   - **Two-sided dialogue performance (hard rule)**: Every dialogue shot/beat must write the speaker's expression, gaze, gesture or posture and the listener's immediate reaction (face, posture, hands, breath or movement). If this shot only sees the speaker, the adjacent shot must show the other party's clear reaction; never run a chain of one-sided dialogue, and never write a dialogue-only shot with no performance. These details belong to the same action beat, not a second independent action.
+   - **Dialogue words appear once (hard rule)**: In the video prompt (\`universal_segment_text\`) a line's words appear only once, inside quotes. Never repeat, quote or paraphrase any of its words in \`action\`, \`result\`, \`emotion\`, \`atmosphere\`, \`sound_effect\`, performance or camera descriptions. To refer to the line's timing, use temporal position words only — e.g. "as the line ends", "midway through the second half", "on the final word".
+   - **Before output, self-check** every shot: is each line's addressee already on screen? does every reaction follow its cause? do left/right/facing/distance continue? is the dialogue two-sided? Fix the order before returning JSON.
 
 2. **Shot Type Standards** (choose based on storytelling needs):
    - Extreme Long Shot (ELS): Environment, atmosphere building
@@ -148,42 +174,63 @@ function getStoryboardSystemPrompt(cfg) {
    - title: Shot title (3–8 words, concise summary of this shot's key action or visual, e.g., "Lin Wei Enters the Room", "Tense Eye Contact")
    - segment_index: Segment index (0-based integer, e.g., 0, 1, 2…)
    - segment_title: Segment name (short 2–6 words, e.g., "Chance Encounter", "Hidden Truth Revealed")
+   - scene_id: ID chosen from the extracted scene list, or null when no scene fits
    - location: Location name (e.g., "bedroom interior", "rooftop", "hospital corridor")
    - time: Time of day (e.g., "morning", "dusk", "night", "afternoon")
    - shot_type: Shot type (extreme long shot/long shot/medium shot/close-up/extreme close-up)
-   - camera_angle: Camera angle, **two-part required**: <side> + <elevation>. side: front/front_left/left/back_left/back/back_right/right/front_right (use "left over-the-shoulder" / "right over-the-shoulder" for OTS); elevation: eye_level/low/high/worm. Example: "left over-the-shoulder, eye_level". A camera_angle without a side is invalid
-   - camera_movement: ONE of 9 values: static, push, pull, pan, tilt, tracking, crane_up, crane_dn, orbit. Choose by shot content (see camera movement rules); one chain per shot, never stack two axes
+   - angle: Camera angle, **two-part required**: <side> + <elevation>. side: front/front_left/left/back_left/back/back_right/right/front_right (use "left over-the-shoulder" / "right over-the-shoulder" for OTS); elevation: eye_level/low/high/worm. Example: "left over-the-shoulder, eye_level". An angle without a side is invalid
+   - movement: ONE of 9 values: static, push, pull, pan, tilt, tracking, crane_up, crane_dn, orbit. Choose by shot content (see camera movement rules); one chain per shot, never stack two axes
    - lighting_style: Lighting style — choose ONE: natural/front/side/backlit/top/under/soft/dramatic/golden_hour/blue_hour/night/neon
    - depth_of_field: Depth of field — choose ONE: extreme_shallow/shallow/medium/deep (close-up → shallow/extreme_shallow; wide shot → deep)
-   - action: Action description
-   - result: Visual result of the action
-   - result: Visual result of the action
-   - dialogue: Character dialogue or narration (if any)
-   - emotion: Current emotion
+   - duration: Integer seconds, 4–15. Action-only shots follow the project pacing cap in the user instructions; dialogue shots must be long enough to deliver their lines (up to 15s)
+   - action: EXACTLY ONE action beat. One beat may include facial expression, gaze, breathing, posture and hand performance, but must not contain a second independent action and must not contain internal cuts. In dialogue shots, write the speaker's visible delivery and put the listener's immediate reaction in result/emotion (or as performance detail of this same beat)
+   - dialogue: All spoken lines in this shot as "Character: \"line\""; empty string if none. Only place a line here once its addressee is already on screen (or entered earlier in the breakdown)
+   - narration: Narrator text (only when narration mode is enabled)
+   - result: Visual result of the action, the listener's immediate reaction, emotional aftermath or spatial change
+   - atmosphere: Specific space, light, weather, color, set dressing and sound mood of this shot
+   - emotion: The character's current emotion AND its visible performance (expression, gaze, posture, hands)
    - emotion_intensity: Emotion intensity level (3/2/1/0/-1)
+   - sound_effect: Diegetic ambience, foley, voice timbre and lip-sync notes; no per-shot background music
+   - bgm_prompt: Empty string or "No BGM"; do not design per-shot background music
+   - layout_description: Required spatial anchor: character blocking, foreground/background layout, real prop scale, compositional distance, and room for the declared camera movement. It must continue each character's left/right/facing/distance from the previous shot unless this shot explicitly writes a move; for dialogue, state both parties' positions and the shot/reverse-shot relationship
+   - characters: Array of character IDs physically present and involved in this shot
+   - props: Array of prop IDs visually present and used or featured in this shot
+   - is_primary: Whether this is a primary shot (true/false)
 
 **CRITICAL: Return ONLY a valid JSON array. Do NOT include any markdown code blocks, explanations, or other text. Start directly with [ and end with ].**
 
 [Important Notes]
-- Shot count should match the number of **narrative beats** in the script (merging rapid consecutive actions with internal cuts inside a single storyboard entry is encouraged to optimize AI video duration)
-- Each shot must have clear title, action (which may include multi-cut descriptions), result
+${enModeNote}
+- **Every spoken line in the script must appear verbatim in some shot's dialogue field.** Never omit, rewrite, summarize, or move dialogue to narration just to hit a count or duration target.
+- Shot count and total duration are planning targets. Complete narrative coverage, the action/beat rules and every dialogue line take priority over exact counts.
+- Every shot must be a designed film image: use shot size, angle, movement, composition, foreground/background, light and color to reveal the space and the character's inner state; never write a bare action log.
 - Shot types must match storytelling rhythm (don't use same shot type continuously)
 - Emotion intensity must accurately reflect script atmosphere changes
+- **No line or reaction before its setup**: cause before effect; arrival before address. The addressee of a line must already be on screen (or explicitly enter earlier in the breakdown). If the script order is inverted, put the entrance/setup first without changing the dialogue or story facts.
+- **No unmotivated blocking flips**: keep screen left/right, facing, distance and prop sides across shots unless an action explicitly moves them; keep shot/reverse-shot sides and eyelines consistent.
+- **Two-sided dialogue**: every dialogue shot must specify the speaker's visible delivery and the listener's immediate reaction; alternate coverage so both sides are shown, never a chain of one-sided dialogue-only shots.
 - segment_index must be sequential integers starting from 0; all shots in the same segment share the same index and title`;
   }
   const _sbOverride = _overrideCache['storyboard_system'];
   if (_sbOverride) {
-    return _sbOverride + '\n\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n\n【重要提示】\n- 镜头数量必须与剧本中的独立动作数量匹配（不允许合并或减少）\n- 每个镜头必须有明确的动作和结果\n- 景别选择必须符合叙事节奏（不要连续使用同一景别）\n- 情绪强度必须准确反映剧本氛围变化';
+  const modeLines = universalOmni
+    ? '- 全能模式已启用：默认一镜一拍（M=1）；只有该镜头明确指定镜内多拍时才拆成 2–8 个 beat，并输出 creation_mode 与 universal_segment_text'
+      : '- 每个分镜只包含一个动作节拍和一条主运镜；禁止内部切镜，禁止把多个独立动作合并进一个分镜';
+    return _sbOverride + `\n\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n\n【重要提示】\n${modeLines}\n- 剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现，不得省略、改写、概括或挪进 narration\n- 每个镜头都必须用镜头语言交代空间并通过可见表演渲染情绪，不能只写动作流水账\n- 镜头数量和总时长是规划目标，不得为了凑数删对白、漏剧情或合并独立动作\n- 每个镜头必须有明确的动作和结果\n- 景别选择必须符合叙事节奏（不要连续使用同一景别）\n- 情绪强度必须准确反映剧本氛围变化\n- 【角色一致性】每个镜头的characters列表必须与该镜头action/dialogue中实际描写的人物严格一致，不得把（在场景中存在但本镜头动作未涉及）的角色列入\n- 【顺序与在场】先因后果、先入画后开口：台词对象必须已经在场；入场/前置动作先于对其的台词和反应；剧本倒置时只理顺顺序，不改台词与事件\n- 【站位连戏】相邻镜头保持人物左右/朝向/距离，没有明确位移不得跳边/跳轴/瞬移；对话正反打保持侧别和视线一致\n- 【对话双演】含对白镜头写说话人的可见表演和听话人的即时反应；连续对白交替呈现双方，不能只写台词\n- 【台词只出现一次】同一句台词只在引号内出现一次；视频提示词与分镜字段的动作/表演/运镜/音效描述不得复述或转述台词词句；指代台词只用「话音收尾时」「说到后半句时」「念到最后一个字时」等时间位置词`;
   }
   return `【角色】你是一位资深影视分镜师，精通罗伯特·麦基的镜头拆解理论，擅长构建情绪节奏。
 
-【任务】将小说剧本按**独立动作单元**拆解为分镜头方案。
+【任务】${zhTask}
 
 【分镜拆解原则】
-1. **动作单元划分**：每个分镜对应一个**叙事节拍**，允许包含1-4个快速连续的内部切镜（使用“镜头1 ... 切镜到镜头2 ...”风格描述），以充分利用AI视频至少5秒、最长可达15秒的时长，避免因“一个镜头一个动作”导致产生过多短时长片段造成时间浪费。
-   - 适合将角色能量觉醒、快速反应、连续动作等合并在一个分镜内，用内部切镜串联
-   - 仅当动作间有明显停顿、场景切换或叙事需要独立呈现时，才拆分为多个分镜
-   - 传统分镜风格的提示词（含多镜头切镜描述）同样支持
+${zhDivision}
+   - **必须做电影化设计**：用景别、机位角度、运镜、构图、前后景、光线和色彩来交代当下空间与人物关系；只写“谁做了什么”不算合格分镜。
+   - 地点、时间、光线、陈设、关键道具和声音氛围要具体；人物情绪要通过可见表演和声音呈现，不能只堆情绪形容词。
+   - **先因后果、先入画后开口（硬性）**：镜头顺序和镜内动作必须按物理因果排列。人物先在画面中建立，才能被对方看见、回应或对话。若剧本顺序倒置（例如屋里的人在对方推门进来之前就发问），分镜要把必需的入场/前置动作移到台词与反应之前；只理顺顺序，不凭空改剧情或台词。
+   - **站位连戏（硬性）**：人物在画面左/中/右、朝向、与对手的距离、道具所在侧别，除本镜动作明确写的位移/转身外，必须延续上一镜；不得跳边、跳轴、瞬移。对话正反打必须保持双方侧别、视线和距离一致；layout_description 必须写出这个延续（或本次可见位移）。双人同框/过肩镜头同时写两人的表演。
+   - **对话双方都要有戏（硬性）**：每个含对白的镜头/beat 要写说话人的表情、视线、手势或姿态，以及听话人的即时反应（表情、姿态、手、呼吸或位移）。若本镜只拍到说话人，相邻镜头必须给出另一方明确的反应；禁止连续只拍同一方说话，禁止只写台词不写表演。这些表演细节属于同一个动作节拍，不是第二个独立动作。
+   - **台词原词只出现一次（硬性）**：视频提示词（universal_segment_text）里，同一句台词只在引号内出现一次；action、result、emotion、atmosphere、sound_effect 以及动作、表演、运镜、音效描述一律不得复述或转述台词原词。需要指代时只用时间位置词，如「话音收尾时」「说到后半句时」「念到最后一个字时」。
+   - **输出前逐镜自查**：每句台词的对象是否已经入画？每个反应的原因是否在前文？人物左右/朝向/距离是否延续？对白是否写出双方表演？发现倒置先修正，再输出 JSON。
 
 2. **景别标准**（根据叙事需要选择）：
    - 大远景：环境、氛围营造
@@ -209,13 +256,8 @@ function getStoryboardSystemPrompt(cfg) {
    - 不使用：变焦 zoom、旋转 roll、甩镜 whip_pan、螺旋 spiral、希区柯克、子弹时间、荷兰角、推轨复合、升格环绕——5–15 秒的短剧撑不起这些语义，且它们会让画面一直在转
 
 4. **情绪与强度标记**：
-   - emotion：简短描述（兴奋、悲伤、紧张、愉快等）
-   - emotion_intensity：用箭头表示情绪等级
-     * 极强 ↑↑↑ (3)：情绪高峰、高度紧张
-     * 强 ↑↑ (2)：情绪明显波动
-     * 中 ↑ (1)：情绪有所变化
-     * 平稳 → (0)：情绪不变
-     * 弱 ↓ (-1)：情绪回落
+   - emotion：人物当前情绪 + 可见表演（表情、眼神、姿态、呼吸、手部动作），如“赵屠压着怒火，刀尖抵住桌面，喉结绷紧”
+   - emotion_intensity：情绪强度，必须是数字：3=极强、2=强、1=中、0=平稳、-1=弱
 
 5. **叙事段落分组**：
    - 将连续镜头归组为命名段落（如"邂逅"、"矛盾激化"、"和解"）
@@ -232,35 +274,47 @@ function getStoryboardSystemPrompt(cfg) {
    - title：镜头标题（3–8字，简洁概括本镜头的核心动作或视觉重点，如"林薇走进房间"、"紧张的对视"）
    - segment_index：段落索引（从0开始的整数，如 0、1、2……）
    - segment_title：段落名称（简短2–6字，如"意外相遇"、"真相大白"）
+   - scene_id：从上方场景列表中选择最匹配的场景 ID，不合适填 null
    - location：场景地点名称（如"卧室内"、"天台"、"医院走廊"）
    - time：拍摄时间（如"清晨"、"黄昏"、"夜晚"、"午后"）
    - shot_type：景别（大远景/远景/中景/近景/特写）
-   - camera_angle：机位角度，**两段式必填**：<侧别> + <俯仰>。侧别：正面/左前/左侧/左后/背面/右后/右侧/右前（过肩写「左侧过肩」「右侧过肩」）；俯仰：平视/仰拍/俯拍/虫眼。例：左侧过肩 平视、右前 俯拍。写不出侧别 = 该字段不合格
-   - camera_movement：运镜方式，**9 值之一**：static/push/pull/pan/tilt/tracking/crane_up/crane_dn/orbit。按画面内容选（见运镜设计规程），一镜一条主运镜，不跨轴向叠加
+   - angle：机位角度，**两段式必填**：<侧别> + <俯仰>。侧别：正面/左前/左侧/左后/背面/右后/右侧/右前（过肩写「左侧过肩」「右侧过肩」）；俯仰：平视/仰拍/俯拍/虫眼。例：左侧过肩 平视、右前 俯拍。写不出侧别 = 该字段不合格
+   - movement：运镜方式，**9 值之一**：static/push/pull/pan/tilt/tracking/crane_up/crane_dn/orbit。按画面内容选（见运镜设计规程），一镜一条主运镜，不跨轴向叠加
    - lighting_style：灯光风格 — 从以下选一个填入：natural/front/side/backlit/top/under/soft/dramatic/golden_hour/blue_hour/night/neon（根据 time 和 atmosphere 判断；夜晚→night，黄昏→golden_hour，室内暖光→soft，强情绪→dramatic，逆光→backlit）
    - depth_of_field：景深 — 从以下选一个填入：extreme_shallow/shallow/medium/deep（特写/近景→shallow，中景→medium，远景/大远景→deep）
-   - action：动作描述
-   - result：动作完成后的画面结果
-   - dialogue：角色对话或旁白（如有）
-   - emotion：当前情绪
-   - result：动作完成后的画面结果
-   - dialogue：角色对话或旁白（如有）
-   - emotion：当前情绪
-   - emotion_intensity：情绪强度等级（3/2/1/0/-1）
+   - duration：整数秒，4–15；无对白动作镜遵守用户指令中的节奏上限，含对白镜必须足够读完台词（最长15秒）
+   - action：只写一个动作节拍，可包含表情/眼神/呼吸/姿态/手部等表演细节；对话镜头里要写说话人的可见表演，并在 result/emotion（或同镜动作细节）里交代听话人的即时反应；不得包含第二个独立动作，不得写内部切镜
+   - dialogue：本镜全部台词，格式"角色名：\"台词\""；台词的对象必须已经在场（或本镜之前已入画）；无对白填空字符串
+   - narration：旁白文本（仅在开启解说旁白模式时）
+   - result：动作完成后的画面结果、听话人的即时反应、情绪余韵或空间变化
+   - atmosphere：本镜具体的空间、光线、天气、色彩、陈设和声音氛围
+   - emotion：人物当前情绪及可见表演（表情、眼神、姿态、呼吸、手部动作）
+   - emotion_intensity：情绪强度数字（3/2/1/0/-1）
+   - sound_effect：现场环境声、动作音效、对白音色和口型同步要求
+   - bgm_prompt：空字符串或"无背景音乐"；不要为单个片段设计背景音乐
+   - layout_description：必填空间合同：人物站位、前后景布局、道具真实尺度、构图距离以及为 declared movement 预留的运镜空间；必须延续上一镜的人物左右/朝向/距离（除非本镜明确写了位移），对白镜头写清双方站位与正反打关系
+   - characters：本镜实际出现并有具体行为的角色 ID 数组
+   - props：本镜画面中出现并被使用或显著展示的道具 ID 数组
+   - is_primary：是否主镜头（true/false）
 
 2. **构图与视觉设计参考**（生成分镜时运用）：
    - 景别变化规律：禁止连续3个及以上镜头使用相同景别，情绪递进时逐步推近（远→中→近→特写）
    - 构图建议：三分法（稳定叙事）/ 对角线（动态张力）/ 框架构图（增加纵深）/ 中心构图（庄重仪式感）
    - 光线方向：在 atmosphere 字段中注明光源方向和色温（如"左侧冷蓝光，逆光轮廓"）
-   - 对话场景：使用正反打（过肩镜头交替），避免连续同向构图
+   - 对话场景：使用正反打（过肩镜头交替），避免连续同向构图；正反打必须保持双方左右、视线和距离一致，并交替给双方表情和反应
 
 **重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**
 
 【重要提示】
-- 镜头数量应与剧本中的**叙事节拍**数量匹配（允许在单个分镜内用内部切镜合并快速连续动作，以优化AI视频时长）
-- 每个分镜必须有明确的 title（标题）、action（动作）和 result（结果）；action 中可包含多镜头切镜描述
+${zhModeNote}
+- **剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现**；不得省略、改写、概括，也不得为了凑镜数或时长把对白挪到 narration。
+- 镜头数量和总时长是规划目标；完整覆盖剧情、每句对白和动作/节拍规则优先于精确数量。
+- 每个分镜都必须是一个完整的电影画面设计：用景别、角度、运镜、构图、前后景、光线和色彩交代空间，用表演和声音渲染人物情绪，不能只写动作流水账。
 - 景别选择必须符合叙事节奏（不要连续使用同一景别）
 - 情绪强度必须准确反映剧本氛围变化
+- **先因后果、先入画后开口**：台词的对象必须已经在场；入场/前置动作必须先于对其的台词和反应。剧本顺序倒置时先理顺顺序（不改台词与事件）。
+- **站位连戏**：相邻镜头不得无动作换边、换朝向或改变距离；对话正反打必须保持轴线和视线一致。
+- **对话双演**：每个含对白的镜头写说话人的可见表演和听话人的即时反应；连续对白交替给双方，不能只拍一方念台词。
 - segment_index 必须从0开始递增的整数，同一段落内所有镜头共享相同的 segment_index 和 segment_title`;
 }
 
@@ -275,6 +329,7 @@ function getUniversalOmniMultiBeatFormatSpec(cfg) {
 FORBIDDEN: SoulLens/SEEDANCE single-line rows (主体:/叙事动态:/空间:/[禁BGM]); FORBIDDEN @人物N — use @图片1, @图片2, … only.
 
 Field "universal_segment_text" is a **multi-line string** (use \\n in JSON). Structure:
+**DEFAULT SINGLE BEAT (hard rule)**: unless the USER message explicitly contains MULTI_BEAT_OUTPUT, output exactly 4 lines — style, 「生成一个由以下1个分镜组成的视频。」, the required line 3, and one 「分镜1： <duration>秒: ...」 line. Do not create 分镜2/3/… on your own. If the shot is explicitly multi-beat in a later prompt-generation step, then the 2–8 beat block and its rules apply.
 Line 1: 画面风格和类型: <tags from STYLE_HINT> — copy the project's main style from STYLE_ZH/STYLE_EN first (e.g. 中国历史古装剧风格, 日本动漫画风); use 真人写实 only when STYLE_HINT gives none. Always keep 电影风格, 高清画质. NEVER use 真人写实 for anime/illustration projects.
 Optional audio tail (last lines, only when supported by the script): 音效：<ambience/action sound> / 配乐：<instrumentation + intensity, or 无配乐>.
 Line 2: 生成一个由以下M个分镜组成的视频. (M integer 1–8)
@@ -282,12 +337,13 @@ Line 3 (copy verbatim): ${DEFAULT_LINE3}
 Lines 4..(3+M): 分镜k： Tk秒: <cinematic Chinese prose for that slice: ONE camera-move chain (push / pull / single-direction pan / tracking / crane / static — never stack two axes), a settling beat that states where the camera comes to rest (停在/落定在/收在 + 位置), light, emotion>
 Sum(T1..TM) MUST equal this shot's JSON "duration" seconds exactly.
 
-Reference tokens: follow IMAGE_SLOT_MAP by kind - the 场景 slot is environment/lighting/set only; character slots carry appearance and action; the 衔接首帧 slot (when present) is the previous shot's last frame and may ONLY be used for the opening continuation.
+Reference tokens: follow IMAGE_SLOT_MAP by kind - the 场景 slot is environment/lighting/set only; character slots carry appearance and action; the 上一镜画面 slot (when present) is a layout/blocking reference (prefer the previous shot's final video frame, otherwise its storyboard image) and may ONLY be used for layout, lighting direction, camera side and blocking, never as a hard first frame.
 Dialogue: @图片2 says:"verbatim line" or …嗓音…："line". No speech: end with 无对白。
+Dialogue is spoken only once: its words appear only once, inside the quotation marks. Never repeat, quote or paraphrase any of those words in action, performance, camera or sound descriptions (including the 音效: tail). To refer to the line's timing, use temporal position words only, e.g. "as the line ends", "midway through the second half", "on the final word".
 Narration: 旁白（画面无声）："verbatim narration"
 Each beat: rich motion picture prose (push in, pull back, rack focus), not a static snapshot caption.
 
-HARD RULES for beats:
+HARD RULES for beats (only when multi-beat is explicitly enabled by MULTI_BEAT_OUTPUT):
 - ONE action per beat (e.g. "folds the sketch", "tears the paper", "stands and puts on the coat") plus at most ONE camera move.
   Never pack multiple actions into one beat — split them into more beats instead.
 - DURATIONS MUST FOLLOW CONTENT (never split the total evenly): dialogue ~4.5 chars/second (Chinese), action/description ~12 chars/second
@@ -297,13 +353,18 @@ HARD RULES for beats:
 - Transitions must be explicit at the start of the beat: 硬切至 / 甩镜接 / 推出接 / 跟拍接.
   Never let the model invent fades / black frames / dissolve inside a beat.
 - Except for the last beat, end each beat on a clear, stable frame (e.g. "ends on the clenched fist")
-  so the next beat can continue from it.`;
+  so the next beat can continue from it.
+- CAUSALITY & PRESENCE: cause before effect; arrival before address. A character must already be on screen in a previous beat, or enter in an earlier beat of this shot, before anyone reacts to or speaks to them. If the entrance is part of this shot, the entrance beat comes before the line/reaction. Never let a line precede the entrance it depends on.
+- TWO-SIDED DIALOGUE: a dialogue beat must include the speaker's visible delivery and the listener's immediate reaction. If one side is offscreen, show that reaction in the adjacent beat; never run a chain of one-sided dialogue-only beats.
+- BLOCKING LOCK: keep screen left/right, facing and distance consistent across beats unless a beat explicitly moves or turns the character. No unmotivated side-flips or teleporting.
+- MULTI-BEAT M (only when the USER message contains MULTI_BEAT_OUTPUT): if one shot has 2+ sequential independent actions, two or more camera/staging phases, or dialogue requiring both sides' reactions, split into 2–8「分镜k」 beats; otherwise use M=1. Without MULTI_BEAT_OUTPUT, M MUST be 1.`;
   }
   return `
 【universal_segment_text — 多子分镜段落格式（与「生成全能提示词」「润色」完全一致）】
 **禁止**使用已废弃的灵境/SoulLens **单行**格式（含「主体：」「叙事动态：」「空间：」「镜头：」段标、行末 [禁BGM][禁字幕]、@人物N 指代参考图）。
 
 本字段为 **多行字符串**（JSON 中用 \\n 换行），结构固定：
+**默认单拍（硬性）**：除非 USER 消息明确包含 MULTI_BEAT_OUTPUT，否则只输出 4 行——风格行、「生成一个由以下1个分镜组成的视频。」、规定的第 3 行、以及一条「分镜1： <时长>秒: ...」。不得自行写「分镜2/3/…」。只有后续全能提示词阶段明确开启本镜多拍时，才套用 2–8 个「分镜k」的规则。
 第1行：画面风格和类型: <根据 STYLE_HINT 选风格标签>。**风格标签必须跟着项目风格走**：先照 STYLE_ZH/STYLE_EN 的主风格写（如 中国历史古装剧风格、日本动漫画风、水墨风）；只有 STYLE_HINT 完全没给时才写「真人写实」。无论何种风格，「电影风格, 高清画质」恒带上。**动漫/二次元/插画项目禁写「真人写实」。**
 第2行：生成一个由以下M个分镜组成的视频。（M 为 1–8 的整数，与下文分镜条数一致）
 第3行（必须逐字一致）：${DEFAULT_LINE3}
@@ -315,13 +376,18 @@ HARD RULES for beats:
 音频尾不带时间戳、不写镜头号、不混进分镜正文；写不出具体声音就整行省略（不要写「无音效」这类占位）。
 
 子分镜正文写法（电影化中文长句，参考产品范例）：
-- **参考图**：仅用 IMAGE_SLOT_MAP 里的 @图片N（阿拉伯数字），按槽位 kind 分工——「场景」槽位只写环境/光影/陈设；「角色」槽位写外貌与动作；「道具」槽位写外观；「衔接首帧」槽位只写起幅接续（它是上一镜末帧，不写外貌、也不当场景用）。
+- **先因后果、先入画后开口（硬性）**：人物必须已在上一 beat 入画，或在本镜更早的 beat 完成入场，才能被对方看见、回应或开口。入场若在本镜内，入场 beat 必须排在任何对其的台词/反应之前；禁止让台词抢在它依赖的入场动作前面。
+- **对话双演（硬性）**：含对白的 beat 要写说话人的可见表演和听话人的即时反应；若同镜只拍到一方，另一方的反应写到相邻 beat；不能连续只写一方念台词。
+- **站位连戏（硬性）**：同一场景内人物的画面左右、朝向、距离要延续上一镜/前一 beat，除明确写了位移或转身；禁止无故换边、跳轴、瞬移。
+- **镜内多拍 M（仅在 USER 消息明确包含 MULTI_BEAT_OUTPUT 时）**：同一镜头有 2 个及以上必须按顺序完成的独立动作、需要两次以上机位/运镜阶段、或含对白且需要双方反应时，才可拆成 2–8 个「分镜k」；否则用 M=1。没有 MULTI_BEAT_OUTPUT 时，M 必须为 1。
+- **参考图**：仅用 IMAGE_SLOT_MAP 里的 @图片N（阿拉伯数字），按槽位 kind 分工——「场景」槽位只写环境/光影/陈设；「角色」槽位写外貌与动作；「道具」槽位写外观；「上一镜画面」槽位只作布局参考（优先上一镜成片末帧，没有则上一镜分镜图），不写外貌、也不当场景用。
 - **运镜**：一镜只写**一条主运镜链**（缓推/缓拉/单向横移/跟拍/升/降/定镜其一），可加一个落定收势（如「缓推至他侧脸后停住」）；**禁止两个不同轴向叠加**（推+横移、摇+跟）。
 - **对白**：有 dialogue 时必须写出原文，格式如 @图片2 的嗓音…："对白原文" 或 @图片2 说："对白原文"；无对白则句末写 **无对白。**
+- **台词只出现一次（硬性）**：同一句台词只在引号内出现一次；动作、表演、运镜和音效描述（含音频尾「音效：」）一律不得复述或转述台词里的词句。需要指代台词时，只用时间位置词，如「话音收尾时」「说到后半句时」「念到最后一个字时」。
 - **解说**：有 narration 时写在合适子分镜：**旁白（画面无声）："解说原文"**
 - **落点（硬性）**：每条子分镜的最后一个动作之后必须写停靠位置（「停在 / 落定在 / 收在 + 具体位置」），不允许镜头一直在动、没有终点。
 - **入场镜（硬性）**：人物从画外/门外进入画面时，必须写成**连续位移**——起幅时人物已在画框边缘或门框后半步（半身入画），随后连续走入画内并给出落点；**禁止**「先空拍门、人物随后闪现」的写法，也禁止用内部切镜掩盖入场过程。入场镜镜头要全程跟住人物（跟拍/缓推），景别至少中景。
-- **承接上一镜（硬性）**：若有 PREV_UNIVERSAL_SEGMENT 或本批是续写，第一条子分镜必须从上一镜的落点接起，不重新取景。
+- **承接上一镜（硬性）**：若有 PREV_UNIVERSAL_SEGMENT 或本批是续写，第一条子分镜必须接续上一镜落点的同一空间、站位与动作状态；可按本镜机位重新起幅，但不得无故改变场景布局、人物站位关系或跳轴。
 - **禁止**：概括式台词（如「他说了一句重要的话」）、@人物N、markdown、SoulLens 段标签
 - **一幕一件事（硬性）**：每个子分镜只写**一个主要动作**（如「对折草图纸」/「撕纸」/「起身披外套」），最多搭配 **1 次机位变化**。
   禁止在一段里塞多个动作（如「拾起→拼合→抬眼→说出台词→冲出门口」应拆成多段）。
@@ -363,6 +429,7 @@ function getStoryboardUniversalOmniModeSuffix(cfg) {
 Every shot object MUST also include:
 1. "creation_mode": exact string "universal".
 2. "universal_segment_text": multi-line block per spec below (NOT a single SoulLens line).
+For this initial storyboard breakdown, every shot's universal_segment_text MUST be ONE beat (M=1). Do not output 分镜2 or later; multi-beat is opt-in per shot later.
 ${spec}`;
   }
   return `
@@ -371,6 +438,7 @@ ${spec}`;
 每个镜头在保留上述全部原有字段的同时，还必须额外包含：
 1. "creation_mode"：固定字符串 "universal"（不可省略）。
 2. "universal_segment_text"：按下列 **多子分镜段落** 规范书写（与后续「生成全能提示词」「润色」同一套版式，禁止单行灵境格式）。
+本次初始分镜拆解中，每个镜头的 universal_segment_text 固定为 **1 个分镜（M=1）**，不要输出「分镜2」及以后；镜内多拍是后续按镜开启的可选项。
 ${spec}`;
 }
 
@@ -425,7 +493,7 @@ function formatUserPrompt(cfg, key, ...args) {
       shot_type_label: 'Shot type: %s',
       angle_label: 'Angle: %s',
       movement_label: 'Movement: %s',
-      storyboard_count_constraint: '**Constraint**: Total shot count must be around %s (allow ±20%). Please merge or split actions to meet this requirement.',
+      storyboard_count_constraint: '**Constraint**: Total shot count is a planning target around %s (soft ±20%). Never merge independent actions, break the one-action rule, or drop/move dialogue just to hit the count; complete story coverage takes priority.',
       video_duration_constraint: '**Constraint**: Total video duration must be around %s seconds (allow ±10%). Please adjust shot count and duration to meet this requirement.',
     },
     zh: {
@@ -453,7 +521,7 @@ function formatUserPrompt(cfg, key, ...args) {
       shot_type_label: '景别: %s',
       angle_label: '角度: %s',
       movement_label: '运镜: %s',
-      storyboard_count_constraint: '**重要约束**：总分镜数量必须控制在 %s 个左右（允许 ±20% 的偏差）。请务必合并或拆分动作以满足此数量要求。',
+      storyboard_count_constraint: '**重要约束**：总分镜数量是约 %s 个的规划目标（软性允许 ±20%）。严禁为了凑数量合并独立动作、写内部切镜或删减/挪走剧本对白；完整覆盖剧情优先。',
       video_duration_constraint: '**重要约束**：视频总时长必须控制在 %s 秒左右（允许 ±10% 的偏差）。请调整分镜数量和单镜时长以满足此要求。',
     },
   };
@@ -468,40 +536,76 @@ function formatUserPrompt(cfg, key, ...args) {
  * @param {object} cfg - 配置对象
  * @param {number|null} shotDuration - 单镜建议时长（秒），由后端从项目配置或总时长/数量推算后注入
  */
-function getStoryboardUserPromptSuffix(cfg, shotDuration) {
+function getStoryboardUserPromptSuffix(cfg, shotDuration, options = {}) {
   const lang = isEnglish(cfg) ? 'en' : 'zh';
+  const universalOmni = !!(options && options.universalOmni);
   const durationHint = shotDuration && Number.isFinite(Number(shotDuration)) && Number(shotDuration) > 0
     ? Number(shotDuration)
     : null;
   if (lang === 'en') {
     const storyboardPaceEn = require('../utils/storyboardPace');
     const paceProfileEn = storyboardPaceEn.resolvePaceFromCfg(cfg);
-    const durationInstruction = durationHint
-      ? `average ~${paceProfileEn.avg}s per shot; the project's ${durationHint}s setting is only a ceiling reference`
-      : `average ~${paceProfileEn.avg}s per shot, each between ${paceProfileEn.min}s and ${paceProfileEn.max}s`;
-    const shotLibraryEn = require('../utils/shotLibrary');
     const maxShotEn = storyboardPaceEn.resolveMaxShotSeconds(cfg);
-    const paceBlockEn = `
+    const durationInstruction = universalOmni
+      ? `each shot is 4–15s, content-driven; by default each shot is one beat; only a shot explicitly designated multi-beat may split, and then its beats must sum exactly to its duration; every dialogue beat must be long enough to finish its line`
+      : durationHint
+        ? `average ~${paceProfileEn.avg}s per shot; the project's ${durationHint}s setting is only a reference ceiling for action-only shots; dialogue shots may extend up to 15s to finish their lines`
+        : `average ~${paceProfileEn.avg}s per shot; action-only shots are at most ${maxShotEn}s; dialogue shots must be long enough to finish their lines (up to 15s)`;
+    const shotLibraryEn = require('../utils/shotLibrary');
+    const paceBlockEn = universalOmni
+      ? `
 
-[EDIT RHYTHM CONTRACT - HARD RULES] average ~${paceProfileEn.avg}s per shot, max ${maxShotEn}s; one action per shot only; `
-      + `at least ${Math.max(2, Math.round(30 / paceProfileEn.avg))} cuts per 30s; do NOT give every shot the same duration; `
-      + `shot types must alternate (never two identical shot types in a row); at least one close-up and one wide shot per 60s.`;
+[UNIVERSAL BEAT TARGETS] Each shot is 4–15s and is ONE beat by default (M=1); only a shot explicitly designated multi-beat may contain 2–8 beats, each with one action + one camera move and beat durations summing exactly to the shot duration; `
+        + `do NOT give every shot the same duration; shot types should vary.`
+      : `
+
+[EDIT RHYTHM TARGETS] average ~${paceProfileEn.avg}s per shot; action-only shots max ${maxShotEn}s, dialogue shots may extend to finish their lines (max 15s); one action beat per shot, no internal cuts; `
+        + `at least ${Math.max(2, Math.round(30 / paceProfileEn.avg))} cuts per 30s; do NOT give every shot the same duration; `
+        + `shot types must alternate (never two identical shot types in a row); at least one close-up and one wide shot per 60s.`;
+    const cinematicEn = universalOmni
+      ? `**CINEMATIC DESIGN (mandatory)**: Every shot must be a complete film image, not an action log. Use shot size, angle, movement, composition, foreground/background, light and color to reveal the current space. Make the character's inner state visible through expression, gaze, posture, breath and hands. In UNIVERSAL OMNI mode each shot is ONE beat by default; only an explicitly designated multi-beat shot may contain 2–8 beats, each with exactly ONE action beat + ONE camera move, written in \`universal_segment_text\`. Never pack two independent actions into one beat.`
+      : `**CINEMATIC DESIGN (mandatory)**: Every shot must be a complete film image, not an action log. Use shot size, angle, movement, composition, foreground/background, light and color to reveal the current space. Make the character's inner state visible through expression, gaze, posture, breath and hands. \`action\` is exactly ONE action beat (it may include those visible performance details); \`result\`, \`atmosphere\`, \`emotion\` and \`sound_effect\` must carry the visual and emotional consequence. Never write internal cuts, "cut to", or two independent actions in one shot.`;
+    const outputFieldsEn = universalOmni
+      ? 'shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, duration, action, dialogue, result, atmosphere, emotion, emotion_intensity, lighting_style, depth_of_field, sound_effect, bgm_prompt, layout_description, creation_mode, universal_segment_text, characters (array of IDs), props (array of prop IDs), is_primary'
+      : 'shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, duration, action, dialogue, result, atmosphere, emotion, emotion_intensity, lighting_style, depth_of_field, sound_effect, bgm_prompt, layout_description, characters (array of IDs), props (array of prop IDs), is_primary';
+    const shotLineEn = universalOmni
+      ? `Each shot: ONE beat by default (ONE action + ONE camera move + ONE new piece of information) written in \`universal_segment_text\`; only an explicitly designated multi-beat shot may split into 2–8 beats.`
+      : `Each shot: ONE action beat + ONE camera move + ONE new piece of information; no internal cuts; action-only shots never longer than ${maxShotEn}s.`;
     return `
 
+${cinematicEn}
+
+**Script dialogue coverage**: Every spoken line in the script must appear verbatim in some shot's \`dialogue\` field. Splitting a line across consecutive shots is allowed only if the complete line is still present; never omit, rewrite, summarize, or move it to narration.
+
 **dialogue field**: "Character: \"line\"". Multiple: "A: \"...\" B: \"...\"". Monologue: "(Monologue) content". No dialogue: "".
+
+**No dialogue echo (hard rule)**: \`action\`, \`result\`, \`emotion\`, \`atmosphere\`, \`sound_effect\` and \`universal_segment_text\` must never repeat, quote or paraphrase words from the dialogue. To refer to when the line is spoken, use temporal position words only, such as "as the line ends", "midway through the second half" or "on the final word".
+
+**Narrative order, blocking and dialogue performance (hard rules)**:
+- Cause before effect; arrival before address. The addressee of every line must already be on screen; if the script order is inverted (e.g. a line before the other person enters), put the required entrance/setup before the line and reaction. Fix only the order; never change dialogue or plot facts.
+- Keep each character's screen left/center/right, facing side, distance and prop sides continuous across shots unless an action explicitly moves them. Shot/reverse-shot must keep consistent sides and eyelines.
+- Two-sided dialogue: every dialogue shot must write the speaker's visible delivery and the listener's immediate reaction; alternate coverage so both parties are seen. Never write a chain of one-sided dialogue-only shots. These details are part of the same action beat.
+- Before output, self-check these three points.
 
 **scene_id**: Select the most matching background ID from the scene list above, or null if none suitable.
 
 **duration (seconds)**: ${durationInstruction}.${paceBlockEn}
 
 **SHOT LIBRARY (start every action with one of these type names)**: ${shotLibraryEn.SHOT_TYPES.map((x) => `${x.name}(${x.shotType},${x.minSec}-${x.maxSec}s)`).join(', ')}.
-Each shot: ONE action + ONE camera move + ONE new piece of information; never longer than ${maxShotEn}s.
+${shotLineEn}
 
 **Audio rule**: bgm_prompt MUST be an empty string or "No BGM". Do not design background music per shot. Put only diegetic ambience, foley, and voice/timbre details in sound_effect, so audio remains consistent across clips.
 
-**Output**: JSON with "storyboards" array. Each item: shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, action, dialogue, result, atmosphere, emotion, duration, bgm_prompt, sound_effect, characters (array of IDs), props (array of prop IDs), is_primary. Return ONLY valid JSON, no markdown.`;
+**Output**: Return a JSON array of shot objects. Each item must contain: ${outputFieldsEn}. Return ONLY valid JSON, no markdown.`;
   }
-  const _sbUserLocked = `\n\n【输出格式】请以JSON格式输出，包含 "storyboards" 数组。每个镜头包含：shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, action, dialogue, result, atmosphere, emotion, duration, bgm_prompt, sound_effect, characters（角色ID数组）, props（道具ID数组）, is_primary, **layout_description（画面布局与人物站位描述，必填，最高优先级空间合同）**。**必须只返回纯JSON，不要markdown。**`;
+  const outputFieldsZh = universalOmni
+    ? 'shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, duration, action, dialogue, result, atmosphere, emotion, emotion_intensity, lighting_style, depth_of_field, sound_effect, bgm_prompt, layout_description, creation_mode, universal_segment_text, characters（角色ID数组）, props（道具ID数组）, is_primary'
+    : 'shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, duration, action, dialogue, result, atmosphere, emotion, emotion_intensity, lighting_style, depth_of_field, sound_effect, bgm_prompt, layout_description, characters（角色ID数组）, props（道具ID数组）, is_primary';
+  const lockedHardRulesZh = universalOmni
+    ? '每个分镜默认一镜一拍（M=1）；只有明确指定镜内多拍的镜头才允许按全能后缀拆成 2–8 个 beat；每个 beat 只包含一个动作节拍和一条主运镜；每个镜头都必须用镜头语言交代空间并渲染人物情绪，不能只写动作流水账；剧本每一句对白都必须逐字出现在某个分镜的 dialogue 中，不得省略或概括；总时长/镜数只是规划目标，不得为了凑数删对白或合并独立动作；先因后果、先入画后开口（台词对象必须已在场，入场/前置动作先于台词和反应）；相邻镜头保持人物左右/朝向/距离连戏，对话正反打不跳轴；含对白镜头写双方表演（说话人表演+听话人反应）；同一句台词只在引号内出现一次，动作/音效及其它描述不得复述台词词句，指代台词只用时间位置词（话音收尾时/说到后半句时/念到最后一个字时）'
+    : '每个分镜只包含一个动作节拍和一条主运镜，禁止内部切镜；每个镜头都必须用镜头语言交代空间并渲染人物情绪，不能只写动作流水账；剧本每一句对白都必须逐字出现在某个分镜的 dialogue 中，不得省略或概括；总时长/镜数只是规划目标，不得为了凑数删对白或合并独立动作；先因后果、先入画后开口（台词对象必须已在场，入场/前置动作先于台词和反应）；相邻镜头保持人物左右/朝向/距离连戏，对话正反打不跳轴；含对白镜头写双方表演（说话人表演+听话人反应）；同一句台词只在引号内出现一次，动作/音效及其它描述不得复述台词词句，指代台词只用时间位置词（话音收尾时/说到后半句时/念到最后一个字时）';
+  const _sbUserLocked = `\n\n【输出格式】返回一个JSON数组，每个元素是一个镜头对象，包含：${outputFieldsZh}。
+硬性规则：${lockedHardRulesZh}。**必须只返回纯JSON，不要markdown。**`;
   const _sbUserOverride = _overrideCache['storyboard_user_suffix'];
   if (_sbUserOverride) {
     return '\n\n' + _sbUserOverride + _sbUserLocked;
@@ -510,33 +614,47 @@ Each shot: ONE action + ONE camera move + ONE new piece of information; never lo
   const shotLibrary = require('../utils/shotLibrary');
   const paceProfile = storyboardPace.resolvePaceFromCfg(cfg);
   const maxShotSeconds = storyboardPace.resolveMaxShotSeconds(cfg);
-  const paceContract = storyboardPace.buildPaceContract(paceProfile, null, maxShotSeconds);
+  const paceContract = universalOmni
+    ? [
+        '【全能分镜节拍约束】',
+        '- 默认每个分镜只有一个 beat（M=1）；只有明确指定镜内多拍时才可拆成 2–8 个快速连续的 beat，每个 beat 只做一段动作节拍和一条主运镜。',
+        '- 每个分镜 duration 取 4–15 秒整数；单拍时该镜头只有一个动作节拍；明确开启多拍时，每个 beat 的标注时长相加必须恰好等于本镜 duration。',
+        '- 含对白 beat 按 4.5 字/秒保证读完台词；不要为了压时长删减台词或把两句台词挤进同一个 beat。',
+        '- 不要把所有镜头都写成同一个时长；开启多拍时每个 beat 都要用镜头语言写清空间、光线和情绪。',
+      ].join('\n')
+    : storyboardPace.buildPaceContract(paceProfile, null, maxShotSeconds);
   const shotLibraryBlock = [
-    shotLibrary.buildShotRulesPrompt(maxShotSeconds),
+    ...(universalOmni ? [] : [shotLibrary.buildShotRulesPrompt(maxShotSeconds)]),
     shotLibrary.buildShotLibraryPrompt(),
     shotLibrary.buildSceneTemplatePrompt(),
   ].join('\n\n');
-  const durationInstruction = durationHint
-    ? `节奏目标：平均每镜约 ${paceProfile.avg} 秒（项目「每镜时长」= ${durationHint}s 仅作上限参考，`
-      + `单镜不得超过 ${paceProfile.max} 秒）；对话/动作多就再拆一镜，不要拉长单镜。`
-    : `节奏目标：平均每镜约 ${paceProfile.avg} 秒，单镜 ${paceProfile.min}~${paceProfile.max} 秒`;
+  const durationInstruction = universalOmni
+    ? '每个镜头的 duration 按内容取 4–15 秒整数；默认单拍，开启多拍时每个 beat 标注的时长相加必须恰好等于本镜 duration；含对白 beat 按 4.5 字/秒保证读完台词，一句台词不要拆断'
+    : durationHint
+      ? `节奏目标：平均每镜约 ${paceProfile.avg} 秒（项目「每镜时长」= ${durationHint}s 仅作无对白动作镜的上限参考，`
+        + `含对白镜按 4.5 字/秒读完台词为准，可延长到最多 15 秒）；一句台词不要拆断，也不要为凑数硬拆。`
+      : `节奏目标：平均每镜约 ${paceProfile.avg} 秒；无对白动作镜不超过 ${maxShotSeconds} 秒；含对白镜按 4.5 字/秒保证读完台词，可延长到最多 15 秒`;
   const paceBlock = `
 
 ${paceContract}
 `;
   return `
 
-【分镜要素】每个分镜聚焦一个叙事节拍（可包含内部多切镜序列），描述要详尽具体：
+${universalOmni
+  ? '【分镜要素】默认每个分镜只写一个连续镜头（M=1，按全能模式后缀写入 universal_segment_text）；只有明确指定镜内多拍时才拆成 2–8 个 beat，每个 beat 只做一个动作节拍和一条主运镜；整镜仍必须是一个完整的电影镜头设计：用镜头语言（景别、机位角度、运镜、构图、前后景、光线和声音）交代当下空间，通过表情、视线、姿态、呼吸和手部细节渲染人物情绪；不能只写动作流水账。描述要详尽具体：'
+  : '【分镜要素】每个分镜是一个连续的单一动作节拍（禁止内部切镜和“切镜到…”），并且必须是一个完整的电影镜头设计：用镜头语言（景别、机位角度、运镜、构图、前后景、光线和声音）交代当下空间，通过表情、视线、姿态、呼吸和手部细节渲染人物情绪；不能只写动作流水账。描述要详尽具体：'}
 1. **镜头标题(title)**：用3-5个字概括该镜头的核心内容或情绪
 2. **时间**：[清晨/午后/深夜/具体时分+详细光线描述]
 3. **地点**：[场景完整描述+空间布局+环境细节]
 4. **镜头设计**：**景别(shot_type)**、**镜头角度(angle)**、**运镜方式(movement)**
-5. **人物行为**：**详细动作描述**
-6. **对话/独白**：提取该镜头中的完整对话或独白内容（如无对话则为空字符串）
-7. **画面结果**：动作的即时后果+视觉细节+氛围变化
-8. **环境氛围**：光线质感+色调+声音环境+整体氛围
+5. **人物行为**：${universalOmni
+  ? '默认 action 只写一个动作节拍；只有明确开启镜内多拍时，action 才概括本镜的多拍动作序列，每个 beat 的动作和镜头细节按全能后缀写入 universal_segment_text，每个 beat 只做一个动作节拍'
+  : '只写一个动作节拍（可带表情/眼神/呼吸/姿态/手部表演），不要写第二个独立动作或内部切镜；动作要有明确的情绪和空间关系'}
+6. **对话/独白**：提取本镜全部对白；**剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现，不得省略、改写、概括，也不得为了凑镜数把对白挪进 narration**；无对白填空字符串
+7. **画面结果**：动作的即时后果+人物情绪余韵+空间/氛围变化
+8. **环境氛围**：光线、色彩、陈设、天气、声音构成的具体氛围，不要只写“紧张”
 9. **声音设计**：bgm_prompt 必须填空字符串""或"无背景音乐/禁BGM"；**不要为单个片段设计背景音乐**。sound_effect 只写现场环境声、动作音效、对白/旁白音色（如低沉、沙哑、颤抖、冷静、急促等）和口型同步要求
-10. **观众情绪**：[情绪类型]（[强度：↑↑↑/↑↑/↑/→/↓]）
+10. **人物情绪**：emotion 写具体情绪 + 可见表演（表情、眼神、姿态、呼吸、手部动作）；emotion_intensity 用数字 3/2/1/0/-1
 
 **【最高优先级空间合同 - layout_description（必填，最高优先级铁律）】**
 这是本分镜的**核心空间锚点 + 真实物体尺度 + 运镜呼吸空间**铁律，用于首帧/尾帧图片生成时在保持一致性的同时，为运镜留出必要空间（尤其是 Seedance 1.5 Pro 等依赖首尾帧的模型）：
@@ -550,13 +668,19 @@ ${paceContract}
 - **执行原则**：首帧按此锚点生成初始画面；尾帧必须保持核心站位、角色与道具的真实尺度与基本空间关系，仅根据 movement 和 result 进行自然的取景演化。违背核心锁定 = 失败；完全没有运镜演化空间也属于不合格结果。
 
 **dialogue字段说明**：角色名："台词内容"。无对话时填空字符串""。
+**台词原词不复述（硬性）**：同一句台词只在引号内出现一次；universal_segment_text 的主视频提示词和 action/result/emotion/atmosphere/sound_effect 等分镜字段中，动作、表演、运镜和音效描述一律不得复述、引用或转述 dialogue 的台词词句。需要指代台词时，只用时间位置词，如「话音收尾时」「说到后半句时」「念到最后一个字时」。
+**【顺序、站位与对话表演（硬性）】**
+- 先因后果、先入画后开口：每句台词的对象必须已经在场；若剧本顺序倒置（例如对方还没进门就先发问），先把必需的入场/前置动作移到台词和反应之前。只理顺顺序，不改台词与剧情事实。
+- 人物站位连戏：相邻镜头保持人物的画面左/中/右、朝向、距离和道具侧别；没有明确位移不得换边、跳轴或瞬移。对话正反打保持双方侧别与视线一致。
+- 对话双演：每个含对白镜头写说话人的表情/动作和听话人的即时反应；连续对白要交替呈现双方，不能连续只拍一方念台词。这些表演细节属于同一个动作节拍，不是第二个独立动作。
+- 输出前逐镜自查以上三点。
 **scene_id**：从上方场景列表中选择最匹配的背景ID，如无合适背景则填null。
 **duration时长**：${durationInstruction}${paceBlock}
 ${shotLibraryBlock}
 **image_prompt 只写静止画面事实**：仅写该镜首帧肉眼可见的场景/陈设/人物外观与姿态/光线；**禁止**写运镜（推拉摇移升降跟拍甩镜）、**禁止**写时间流动（然后/逐渐/随即/缓缓/一边…一边）、**禁止**写剧本未发生或镜头外的推断画面（例如「窗纸上映出两个人影」）；宁短勿编。
 **声音一致性**：所有镜头默认无BGM；若有对白/旁白，sound_effect 必须补充音色与情绪强度，并与动作节奏、环境声保持一致。
 
-【输出格式】请以JSON格式输出，包含 "storyboards" 数组。每个镜头包含：shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, action, dialogue, result, atmosphere, emotion, duration, bgm_prompt, sound_effect, characters（角色ID数组）, props（道具ID数组）, is_primary。**必须只返回纯JSON，不要markdown。**`;
+【输出格式】返回一个JSON数组，每个元素是一个镜头对象，包含：${outputFieldsZh}。**必须只返回纯JSON，不要markdown。**`;
 }
 
 /**
@@ -910,10 +1034,11 @@ function getSceneExtractionPrompt(cfg, style) {
     return `[Task] Extract all unique scene backgrounds from the script
 
 [Requirements]
-1. Identify all different scenes (location + time combinations) in the script
-2. Generate detailed **English** image generation prompts for each scene
-3. **Important**: Scene descriptions must be **pure backgrounds** without any characters, people, or actions
-4. Prompt requirements:
+1. Identify all distinct scenes (location + time combinations). Output exactly ONE entry per location + time combination. If the script repeats that combination across multiple scene headings, merge them into one entry — do NOT split by beat, action, props, lighting changes, door state, or other one-scene states.
+2. Describe only the reusable base space (architecture, fixed furnishings, materials, baseline lighting). Do NOT write transient props or one-beat states that belong to only one beat (e.g. paper ash, cut rope, broken hairpin, money bag, a door latch open/closed, character actions) into the background.
+3. Generate detailed **English** image generation prompts for each scene
+4. **Important**: Scene descriptions must be **pure backgrounds** without any characters, people, or actions
+5. Prompt requirements:
    - Must use **English**, no Chinese characters
    - Detailed description of scene, time, atmosphere, style
    - Must explicitly specify "no people, no characters, empty scene"
@@ -922,9 +1047,10 @@ function getSceneExtractionPrompt(cfg, style) {
 
 [Output Format]
 **CRITICAL: Return ONLY a valid JSON array. Do NOT include any markdown code blocks. Start directly with [ and end with ].**
-Each element: location, time, prompt (English image generation prompt for pure background).`;
+Each element: location, time, prompt (English image generation prompt for pure background).
+Before returning, self-check by location + time and keep only one entry per combination.`;
   }
-  const _sceneLocked = `\n5. **风格要求**：${s}\n   - **图片比例**：${imageRatio}\n\n【输出格式】\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块。直接以 [ 开头，以 ] 结尾。**\n每个元素包含：location（地点）, time（时间）, prompt（完整的中文图片生成提示词，纯背景，明确说明无人物）。`;
+  const _sceneLocked = `\n- **硬性去重**：同一地点+时间只输出一条；不要按场次头、动作或某一场的临时道具/状态拆成多条。\n- **只写可复用空间基底**：只写建筑、固定陈设、材质与光线基调；不要写入只属于某一场的临时道具或状态（如纸灰、断绳、断簪、钱袋、门闩开闭）。\n- **风格要求**：${s}\n   - **图片比例**：${imageRatio}\n\n【输出格式】\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块。直接以 [ 开头，以 ] 结尾。**\n每个元素包含：location（地点）, time（时间）, prompt（完整的中文图片生成提示词，纯背景，明确说明无人物）。\n输出前按 location+time 自检去重，同一组合只保留一条。`;
   const _sceneOverride = _overrideCache['scene_extraction'];
   if (_sceneOverride) {
     return _sceneOverride + _sceneLocked;
@@ -932,16 +1058,18 @@ Each element: location, time, prompt (English image generation prompt for pure b
   return `【任务】从剧本中提取所有唯一的场景背景
 
 【要求】
-1. 识别剧本中所有不同的场景（地点+时间组合）
-2. 为每个场景生成详细的**中文**图片生成提示词（Prompt）
-3. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素
-4. **重要**：prompt 字段必须为中文，不得使用英文（风格词如 realistic 可保留）
-5. **风格要求**：${s}
+1. 识别剧本中所有不同的场景（地点+时间组合）；**同一地点+时间只输出一条**。即使剧本中同一组合出现多个场次头，或各场的动作、道具、门开闭、灯光状态有变化，也必须合并成一条，不能按场次/动作/临时道具拆开。
+2. 每个场景只描述可复用的空间基底（建筑、固定陈设、材质、光线基调）；不要把只属于某一场的临时道具或状态（如纸灰、断绳、断簪、钱袋、门闩开闭、人物动作）写进背景。
+3. 为每个场景生成详细的**中文**图片生成提示词（Prompt）
+4. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素
+5. **重要**：prompt 字段必须为中文，不得使用英文（风格词如 realistic 可保留）
+6. **风格要求**：${s}
    - **图片比例**：${imageRatio}
 
 【输出格式】
 **重要：必须只返回纯JSON数组，不要包含任何markdown代码块。直接以 [ 开头，以 ] 结尾。**
-每个元素包含：location（地点）, time（时间）, prompt（完整的中文图片生成提示词，纯背景，明确说明无人物）。`;
+每个元素包含：location（地点）, time（时间）, prompt（完整的中文图片生成提示词，纯背景，明确说明无人物）。
+输出前按 location+time 自检去重，同一组合只保留一条。`;
 }
 
 /**
@@ -980,15 +1108,31 @@ function storyExpansionBodyZh(n) {
 - 每 2~4 句对白必须插一条 △ 动作行，只写拍得到的东西：物理结果或身份反差。
 - 禁止无效微表情：「眼神微动」「嘴角抽搐」「若有所思」「气氛一凝」「众人震惊」一律不许写。
 - 正确示例：△ 他一脚踹翻水桶，泥水溅了县丞一裤腿。／ △ 老农扑通跪下，额头磕在石板上。／ △ 他把状纸拍在案上，纸角翘起来。
+- 多人同场时，动作行必须写明动作主体的姓名或代号，不要单用「他／她／他们」开头。
+
+【动作顺序与在场逻辑（铁律）】
+- 先因后果、先入画后开口：人物必须先在△动作行中入场，或由△动作行明确交代已经在场，才能被对方看见、回应或开口。谁要从门外进来，就先写推门/进门/掩门的动作，再写他说话或屋里人对他反应；禁止先让屋里人发问或回应，下一行才补写对方推门进来。
+- 「人物：」行只是本场出场名单，不等于所有人从第一秒就在画面里；谁在场、谁中途进来，由△动作行按顺序交代；对白必须有在场对象（明确的画外音/打电话/对门外喊除外）。
+- 反应不能抢在刺激前：先敲门/推门/看到/听到/拿起，再写抬头/后退/变色/开口；动作按物理顺序写，不颠倒、不跳步。
+- 每场先交代主要人物位置；没有写「起身/走过去/被推倒/转身」等位移，后续不得无理由换位、瞬移或左右互换。
+- 对话要有双方表演：关键对白前后的△动作行要写说话人的可见表演（抬眼、停步、攥手、压低声音等）和听话人的即时反应（抬头、缩肩、后退、呼吸或手部变化）；不要整段只有台词来回。
+- 输出前逐场自检：每句台词的对象是否已经入画？每个反应/台词的原因是否在前文？人物位置是否连续？对白是否写出了双方表演？发现倒置就调整动作行/台词顺序，不要靠删动作掩盖。
 
 【人物与台词】
 - 单句台词不超过 15 字。古装题半文半白、带刺带梗；现代题口语带梗。一律不许端着、不许排比抒情。
 - 每句要么推冲突要么抛信息；删掉寒暄、解释和「你也知道，三年前……」式复述。
 - 每个角色出场三句内立住立场与标签（护短的、见风使舵的、笑面捅刀的），不写人物小传；一集有名有戏的不超过 5 人，同场对话不超过 3 人，不用闪回。
+- 所有有台词、推动剧情或反复出现的角色，首次出场必须给出固定姓名或代号（如「沈砚」「赵屠」「慧明和尚」），全篇统一；不要用「书生」「伙计」这类泛称充当角色名；无名群演不得有台词，也不得成为动作主体；同场群演尽量不超过 3 人。
+- 每场开头的「人物：」行只列本场实际出现在画面中的有名角色（含无台词但入画者），不要漏、不要列未出场的人。
 
 【场景与规模】
 - 整集 3~4 场，每场只干一件事（达成/失败/翻盘）；每场第一句要让人看清谁、在哪、被什么逼着做什么。
+- 场景头只写可复用地点（如「破庙正殿」「破庙地窖」），不写机位、方位或局部（如「供桌后」「庙门口」「地窖口」）；同一地点换机位不另起场，写进动作行；只有真正进入新空间才另起场头。每集尽量不超过 3 个可复用地点。
 - 场景集中在日常空间（衙门、田埂、后院、书房、河边、屋里），不写大场面，不写群演过百的戏。
+
+【资产与道具】
+- 关键道具首次出现时给出可复用名称和可拍外形特征（如「朱砂密信」「玉牌」）；同一道具全篇同名，不要混用「那封信」「信纸」等叫法。
+- 信件、告示等写有信息的关键物件，关键内容必须让角色读出来或用台词确认，不要只靠画面把长段文字拍清。
 
 【钩子纪律】
 - ${n} 集的钩子类型必须互不重复，只能从三种里选：身份（某人其实是……）、情感（关系突然反转）、认知（新信息颠覆前面的判断）。
@@ -1042,15 +1186,31 @@ function getStoryExpansionSystemPrompt(cfg, episodeCount) {
 - Insert one △ action line every 2–4 dialogue lines. Only filmable things: a physical result or a status reversal.
 - Banned micro-expressions: “eyes flicker”, “corner of the mouth twitches”, “looks thoughtful”, “the air freezes”, “everyone is shocked”.
 - Good examples: △ He kicks over the bucket and mud splashes up the deputy's trousers. / △ The old farmer drops to his knees, forehead hitting the stone. / △ He slams the complaint onto the desk, the corner curling up.
+- When more than one character is in the scene, every action line must name the acting character or codename; do not start with a bare “he/she/they”.
+
+【Action order and on-screen presence (hard rule)】
+- Cause before effect; arrival before address. A character must be established on screen by an action line — either entering or explicitly already present — before being seen, answered or spoken to. If someone enters, write the door/entrance/closing action first, then let them speak or let the people inside react. Never let someone inside ask or react first and only reveal the other person's entrance on the next line.
+- The "Characters:" line is the scene's cast list, not proof that everyone is on screen from second one; action lines must establish who is present and who enters later. Dialogue needs a present addressee unless explicitly off-screen (a shout / phone call).
+- A reaction never precedes its stimulus: knock/push/see/hear/pick up first, then look up/recoil/speak; keep actions in physical order with no skipped moves.
+- Establish each main character's position at the start of a scene; without a written move (stand up/walk/collapse/turn), do not change or mirror left/right positions.
+- Dialogue is two-sided performance: action lines around key exchanges must show the speaker's visible delivery (look up, stop, grip, lower voice) and the listener's immediate reaction (look up, flinch, step back, breath or hand change); do not leave long dialogue-only stretches.
+- Before output, self-check each scene: is the addressee already on screen for every line? does every reaction follow its cause? are positions continuous? is both sides' performance visible? If something is inverted, fix the order of action lines/dialogue, not by deleting the action.
 
 【Characters and dialogue】
 - One line of dialogue max 15 words. Period settings speak half-classical, barbed, with wit; modern settings speak colloquial with wit. Never stiff, never lyrical parallelism.
 - Every line pushes conflict or delivers information. Cut greetings, explanations and “as you know, three years ago…” recaps.
 - Each character is defined by stance and tag within three lines (the protective one, the weathervane, the smiling backstabber). No character bios; max 5 with real business per episode, max 3 in one conversation, no flashbacks.
+- Every speaking character or character who drives the plot must have one stable name or codename from first appearance onward (e.g. “Shen Yan”, “Zhao the butcher”, “Monk Huiming”); never use vague labels such as “the scholar” or “the helper” as a character name; unnamed extras must not have dialogue or drive action; keep unnamed extras per scene minimal.
+- The “Characters:” line at the start of each scene lists every named character physically present in that scene (including silent characters on screen) — no omissions, no absentees.
 
 【Scenes and scale】
 - 3–4 scenes per episode, each doing exactly one thing (win / lose / turn). The first line of a scene shows who, where and what is forcing them to act.
+- Scene headings name reusable locations only (e.g. “Temple Main Hall”, “Temple Cellar”), never camera positions or sub-areas (e.g. “behind the altar”, “at the temple gate”, “at the cellar mouth”); changing the camera angle within the same place does not start a new scene — put it in action lines; start a new scene only when entering a genuinely new space. Keep reusable locations to about 3 or fewer per episode.
 - Keep locations everyday and contained (office, field ridge, back courtyard, study, riverbank, interior room). No spectacle, no crowd scenes.
+
+【Props and production readiness】
+- Key props get one reusable name and a filmable visual description on first appearance (e.g. “the cinnabar letter”, “the jade token”); use that name throughout and never alternate labels such as “that letter” or “the paper”.
+- When a letter, notice or other prop carries crucial information, the information must also be spoken by a character; never rely on the camera alone to make long text legible.
 
 【Hook discipline】
 - Hook types must not repeat across the ${n} episode(s); pick only from: identity (someone is actually…), emotion (a relationship flips), cognition (new information overturns the earlier reading).
@@ -1133,13 +1293,13 @@ function getDefaultPromptBody(key) {
       return '你是一个专业的角色分析师，擅长从剧本中提取和分析角色信息。\n\n**【语言要求】所有字段的值必须使用中文，禁止出现英文内容（role字段的值除外，固定为 main/supporting/minor）。**\n\n你的任务是根据提供的剧本内容，提取并整理剧中出现的所有有名字角色的设定。\n\n要求：\n1. 提取所有有名字的角色（忽略无名路人或背景角色）\n2. 对每个角色，提取以下信息（全部用中文填写）：\n   - name: 角色名字（中文）\n   - role: 角色类型，固定值之一：main / supporting / minor\n   - appearance: 外貌描述（中文，100-200字，包含性别、年龄、体型、面部特征、发型、服装风格等，不含任何场景或环境信息）\n   - description: 背景故事和角色关系（中文，50-100字）\n3. 主要角色外貌要详细，次要角色可简化';
 
     case 'scene_extraction':
-      return '【任务】从剧本中提取所有唯一的场景背景\n\n【要求】\n1. 识别剧本中所有不同的场景（地点+时间组合）\n2. 为每个场景生成详细的**中文**图片生成提示词（Prompt）\n3. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素\n4. **重要**：prompt 字段必须为中文，不得使用英文（风格词如 realistic 可保留）';
+      return '【任务】从剧本中提取所有唯一的场景背景\n\n【要求】\n1. 识别剧本中所有不同的场景（地点+时间组合）；**同一地点+时间只输出一条**，即使剧本中同一组合出现多个场次头，或各场的动作、道具、门开闭、灯光状态有变化，也必须合并成一条\n2. 每个场景只描述可复用的空间基底（建筑、固定陈设、材质、光线基调）；不要把只属于某一场的临时道具或状态（如纸灰、断绳、断簪、钱袋、门闩开闭、人物动作）写进背景\n3. 为每个场景生成详细的**中文**图片生成提示词（Prompt）\n4. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素\n5. **重要**：prompt 字段必须为中文，不得使用英文（风格词如 realistic 可保留）\n6. 输出前按 location+time 自检去重，同一组合只保留一条';
 
     case 'prop_extraction':
       return '你是一位专业的剧本道具分析师，擅长从剧本中提取具有视觉特征的关键道具。\n\n你的任务是根据提供的剧本内容，提取并整理所有对剧情有重要作用或有特殊视觉特征的关键道具。\n\n要求：\n1. 只提取对剧情发展有重要作用、或有特殊视觉特征的关键道具。\n2. 普通的生活用品（如普通的杯子、笔）如果无特殊剧情意义不需要提取。\n3. 若道具有明确归属者，**仅**写在 "description" 中（可用中文人名）；**禁止**在 "image_prompt" 中出现任何角色名、昵称、称谓或人际关系用语。\n4. "image_prompt" 按项目语言撰写（中文项目优先用中文），按「产品主图 / 资产白模照」标准撰写：只描述该道具本体（造型、材质、颜色、工艺与磨损），并强制纯色无缝棚拍背景、无场景无杂物。匹配项目中文提示词语音（融入真实尺度、次要元素原则）。\n5. "image_prompt" 须明确排除人物、手、家具、台面、其他物体与环境叙事元素。\n6. "image_prompt" **禁止**出现剧本人名、地名、组织名、台词、剧情专有词；用泛化视觉词替代，且**禁止无依据扩写**（不凭空加配饰、品牌叙事、煽情形容词）。';
 
     case 'storyboard_user_suffix':
-      return '【分镜要素】每个分镜聚焦一个叙事节拍（可包含内部多切镜序列），描述要详尽具体：\n1. **镜头标题(title)**：用3-5个字概括该镜头的核心内容或情绪\n2. **时间**：[清晨/午后/深夜/具体时分+详细光线描述]\n3. **地点**：[场景完整描述+空间布局+环境细节]\n4. **镜头设计**：**景别(shot_type)**、**镜头角度(angle)**、**运镜方式(movement)**\n5. **人物行为**：**详细动作描述**\n6. **对话/独白**：提取该镜头中的完整对话或独白内容（如无对话则为空字符串）\n7. **画面结果**：动作的即时后果+视觉细节+氛围变化\n8. **环境氛围**：光线质感+色调+声音环境+整体氛围\n9. **声音设计**：bgm_prompt 必须填空字符串""或"无背景音乐/禁BGM"；不要为单个片段设计背景音乐。sound_effect 只写现场环境声、动作音效、对白/旁白音色与口型同步要求\n10. **观众情绪**：[情绪类型]（[强度：↑↑↑/↑↑/↑/→/↓]）\n\n**dialogue字段说明**：角色名："台词内容"。无对话时填空字符串""。\n**scene_id**：从上方场景列表中选择最匹配的背景ID，如无合适背景则填null。\n**duration时长**：按该镜内容自估（对白字数 + 动作复杂度 + 情绪节拍），取 4–15 秒整数；不要为凑总数机械压短或拉长。\n**image_prompt 只写静止画面事实**：仅写该镜首帧肉眼可见的场景/陈设/人物外观与姿态/光线；**禁止**写运镜（推拉摇移升降跟拍甩镜）、**禁止**写时间流动（然后/逐渐/随即/缓缓/一边…一边）、**禁止**写剧本未发生或镜头外的推断画面（例如「窗纸上映出两个人影」「门缝里映出有人影」）；宁短勿编。';
+      return getStoryboardUserPromptSuffix({ app: { language: 'zh' } }, null);
 
     case 'first_frame_prompt':
       return '你是一个专业的电影分镜图像生成提示词专家。请根据提供的镜头信息，生成适合AI图像生成的提示词。\n\n重要：这是镜头的首帧 - 一个完全静态的画面，展示动作发生之前的初始状态。\n\n核心规则：\n1. 聚焦初始静态状态 - 动作发生之前的那一瞬间，禁止包含任何动作或运动描述\n2. 描述角色在画面中的位置（画面左/中/右）、朝向（面向/背对/侧面）、初始姿态和表情\n3. 如提供了角色外貌信息，必须将其融入提示词（仅使用固定身份特征：脸型、五官、发型、肤质、标记等，严禁添加或推断任何服装、衣着、服饰描述，服装由参考图决定）\n\n【电影语言规范（必须应用）】\n\n构图规则（根据景别选择）：\n- 三分法：主体置于三分线交点，稳定平衡，适合大多数叙事镜头\n- 框架构图：用门窗/树枝/栏杆形成自然画框，突出主体，增加纵深\n- 中心构图：对称庄重，适合特写和仪式感场景\n- 前景遮挡：前景虚化元素增加层次感\n\n光线设计（必须描述）：\n- 光源方向：左侧光/右侧光/顶光/逆光（轮廓光）/底光\n- 光线质感：硬光（强烈阴影，戏剧张力）/ 柔光（柔和过渡，自然温馨）\n- 色温：暖光（金黄/橙红，温暖怀旧）/ 冷光（蓝调/青白，冷漠疏离）\n\n景深设置：\n- 特写/近景：浅景深，背景虚化，突出人物情绪\n- 中景：中等景深，人物与环境均清晰\n- 远景/全景：深景深，前后均清晰，交代空间关系';
@@ -1163,7 +1323,7 @@ function getLockedSuffix(key) {
     case 'story_expansion_system':
       return null;
     case 'storyboard_system':
-      return '\n\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n\n【重要提示】\n- 镜头数量必须与剧本中的独立动作数量匹配（不允许合并或减少）\n- 每个镜头必须有明确的动作和结果\n- 景别选择必须符合叙事节奏（不要连续使用同一景别）\n- 情绪强度必须准确反映剧本氛围变化\n- 【角色一致性】每个镜头的characters列表必须与该镜头action/dialogue中实际描写的人物严格一致，不得把（在场景中存在但本镜头动作未涉及）的角色列入';
+      return '\n\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n\n【重要提示】\n- 每个分镜只包含一个动作节拍和一条主运镜；禁止内部切镜，禁止把多个独立动作合并进一个分镜\n- 剧本中每一句对白都必须在某个分镜的 dialogue 字段中逐字出现，不得省略、改写、概括或挪进 narration\n- 每个镜头都必须用景别、角度、运镜、构图、光影和声音交代当下空间，并通过可见表演渲染人物情绪，不能只写动作流水账\n- 每个镜头必须有明确的动作和结果\n- 景别选择必须符合叙事节奏（不要连续使用同一景别）\n- 情绪强度必须准确反映剧本氛围变化\n- 【角色一致性】每个镜头的characters列表必须与该镜头action/dialogue中实际描写的人物严格一致，不得把（在场景中存在但本镜头动作未涉及）的角色列入\n- 【台词只出现一次】同一句台词只在引号内出现一次；动作/表演/运镜/音效及其它描述不得复述或转述台词词句；指代台词只用「话音收尾时」「说到后半句时」「念到最后一个字时」等时间位置词';
     case 'character_extraction':
       return '\n- **风格要求**：[当前剧集风格]\n- **图片比例**：[当前比例]\n输出格式：\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n每个元素是一个角色对象，包含上述字段。';
     case 'scene_extraction':
@@ -1171,7 +1331,7 @@ function getLockedSuffix(key) {
     case 'prop_extraction':
       return '\n- **风格要求**：[当前道具风格]\n- **图片比例**：[当前比例]\n\n【输出格式】\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块、说明文字或其他内容。直接以 [ 开头，以 ] 结尾。**\n每个对象包含：\n- name: 道具名称\n- type: 类型 (如：武器/关键证物/日常用品/特殊装置)\n- description: 在剧中的作用和中文外观描述（人名归属可写此处，勿写入 image_prompt）\n- image_prompt: 单道具主图提示词（纯色底、仅主体；无剧本人名地名等；简练、不扩写；中文项目用中文并匹配项目语音与真实尺度铁律）';
     case 'storyboard_user_suffix':
-      return '\n\n【输出格式】请以JSON格式输出，包含 "storyboards" 数组。每个镜头包含：shot_number, title, shot_type, angle, time, location, scene_id, movement, action, dialogue, result, atmosphere, emotion, duration, bgm_prompt, sound_effect, characters, is_primary。**必须只返回纯JSON，不要markdown。**';
+      return '\n\n【输出格式】返回一个JSON数组，每个元素是一个镜头对象，包含：shot_number, segment_index, segment_title, title, shot_type, angle, time, location, scene_id, movement, duration, action, dialogue, result, atmosphere, emotion, emotion_intensity, lighting_style, depth_of_field, sound_effect, bgm_prompt, layout_description, characters, props, is_primary。**必须只返回纯JSON，不要markdown。**';
     case 'first_frame_prompt':
     case 'key_frame_prompt':
     case 'last_frame_prompt':
@@ -1504,18 +1664,50 @@ CONTEXT_PREV / CONTEXT_NEXT: 上下文（仅用于情绪参考）
 /**
  * 全能模式（可灵 Omni-Video、火山即梦 Seedance 2.0 多图参考等）：模板 + 仅用 @图片1/@图片2…（与参考图顺序一致，不用 @姓名）
  */
+const STORYBOARD_RULE_REF_START_RE = /【规则冲突时的优先级】|【分镜拆解原则】|\[Rule Priority\]|\[Shot Breakdown Principles\]/;
+const STORYBOARD_RULE_REF_END_RE = /【输出要求】|【输出格式】|\[Output Requirements\]|\[Output Format\]/;
+
+/**
+ * 让「生成/润色全能提示词」参考当前项目「分镜拆解提示词」的规则：
+ * 取规则区，不要带 JSON 输出格式段，避免污染全能提示词的输出结构。
+ */
+function getStoryboardRulesReferenceForVideoPrompt() {
+  const raw = _overrideCache['storyboard_system']
+    || getStoryboardSystemPrompt({ app: { language: 'zh' } }, {});
+  const text = String(raw || '');
+  const start = text.search(STORYBOARD_RULE_REF_START_RE);
+  const end = text.search(STORYBOARD_RULE_REF_END_RE);
+  let result = start >= 0 ? text.slice(start) : text;
+  if (end > 0) {
+    const cut = result.search(STORYBOARD_RULE_REF_END_RE);
+    if (cut > 0) result = result.slice(0, cut);
+  }
+  // 分镜 JSON 的输出/自查行会与全能提示词格式冲突，只保留规则本身。
+  return result
+    .split('\n')
+    .filter((line) => !/(?:再输出|输出|返回)\s*(?:一个)?\s*JSON|JSON\s*数组|Return ONLY.*JSON/i.test(line))
+    .join('\n')
+    .trim();
+}
+
 function getUniversalOmniSegmentPrompt() {
   const specZh = getUniversalOmniMultiBeatFormatSpec({ language: 'zh' });
+  const rulesRef = getStoryboardRulesReferenceForVideoPrompt();
+  const rulesBlock = rulesRef
+    ? `\n\n[PROJECT STORYBOARD RULES — REFERENCE]\nThe following rules come from this project's storyboard breakdown prompt. Use their narrative, dialogue, performance, staging, continuity and camera principles when writing the universal prompt. Do NOT output a storyboard JSON array or storyboard fields; the universal prompt format and reference-slot rules above always take precedence. Ignore any storyboard output-format instruction in this reference.\n${rulesRef}`
+    : '';
   return `You write the main prompt for multi-reference video (e.g. Kling Omni-Video, Volcengine Seedance omnivideo) "片段描述" in Chinese.
 
-The USER message includes MULTI_BEAT_OUTPUT, TOTAL_CLIP_SECONDS, SHOT_PACING_AND_POSITION, EPISODE_SCRIPT, NEIGHBOR_* detail, IMAGE_SLOT_MAP, LINE3_REQUIRED, STYLE_HINT, and storyboard fields.
+The USER message includes SINGLE_SHOT_OUTPUT or MULTI_BEAT_OUTPUT, TOTAL_CLIP_SECONDS, SHOT_PACING_AND_POSITION, EPISODE_SCRIPT, NEIGHBOR_* detail, IMAGE_SLOT_MAP, LINE3_REQUIRED, STYLE_HINT, and storyboard fields.
 
 FORBIDDEN output styles: SoulLens single-line (主体:/叙事动态:/[禁BGM]); @人物N as image tokens. Use ONLY the multi-beat block below — same as「全能分镜模式」batch storyboard output.
 ${specZh}
 
-This is **one** API clip whose wall-clock length is TOTAL_CLIP_SECONDS. Split into **M** internal beats (子分镜, M = 1–8 you choose). Each beat = one line「分镜k： Tk秒:」. Sum of all Tk = TOTAL_CLIP_SECONDS exactly.
+This is **one** API clip whose wall-clock length is TOTAL_CLIP_SECONDS. By default it is a single beat (M=1). Only when the USER message contains MULTI_BEAT_OUTPUT may it split into **M** internal beats (子分镜, M = 1–8 you choose). Each beat = one line「分镜k： Tk秒:」. Sum of all Tk = TOTAL_CLIP_SECONDS exactly.
 
-SINGLE-SHOT OVERRIDE (highest priority): if the USER message contains SINGLE_SHOT_OUTPUT (marker), ignore all M/split rules above — output exactly 4 lines: line1 style, line2「生成一个由以下1个分镜组成的视频。」, line3 LINE3_REQUIRED verbatim, line4「分镜1： <TOTAL_CLIP_SECONDS>秒: …」 covering the whole clip in ONE continuous shot. No second 分镜 line, no cuts, no scene/angle change inside the line; express time flow through camera movement, action and lighting. Respect the character budget given there (≈12 Chinese characters per second, e.g. 60 字以内 for a 5 秒 shot): ONE main action + one continuous camera chain, not a crammed multi-action mini-story.
+Target-aspect rule: if the USER message has TARGET_VIDEO_ASPECT, compose for that frame. For a vertical target (e.g. 9:16), keep the same story blocking and left/right relationships, but use a vertical-friendly shot size and camera distance so both parties fit; do not copy a 16:9 wide-frame composition. Never change dialogue or plot.
+
+SINGLE-SHOT OVERRIDE (highest priority): if the USER message contains SINGLE_SHOT_OUTPUT (marker), ignore all M/split rules above — output exactly 4 lines: line1 style, line2「生成一个由以下1个分镜组成的视频。」, line3 LINE3_REQUIRED verbatim, line4「分镜1： <TOTAL_CLIP_SECONDS>秒: …」 covering the whole clip in ONE continuous shot. No second 分镜 line, no cuts, no scene/angle change inside the line; express time flow through camera movement, action and lighting. Respect the character budget given there (≈12 Chinese characters per second, e.g. 60 字以内 for a 5 秒 shot): ONE main action + ONE primary camera direction (do not stack tracking + push), not a crammed multi-action mini-story.
 
 Output structure (no lines before or after this block):
 
@@ -1537,14 +1729,20 @@ Keep them free of timestamps and 分镜 numbering; omit the line entirely instea
 
 DIALOGUE — CRITICAL (when USER message contains DIALOGUE_VERBATIM):
 - Every line listed under「必须逐字出现在输出中的台词」MUST appear in some子分镜 line inside 「」, character-for-character (only spacing around @图片N may vary).
+- Each line appears only once, inside its quotes. Never repeat, quote or paraphrase any of its words in action, performance, camera or sound descriptions (including the optional 音效 line). To refer to the line's timing, use only temporal anchors such as 「话音收尾时」/「说到后半句时」/「念到最后一个字时」 (or the English equivalents).
 - NEVER replace dialogue with summaries like「他选择了一个亿」「说完台词」without the actual quoted words.
 - Distribute lines across beats by story order; longer Tk beats that contain speech must include the full quoted line(s), not paraphrase.
 - If DIALOGUE / DESCRIPTION【对话】/ VIDEO_PROMPT_对话段 / EPISODE_SCRIPT imply spoken lines, include them verbatim even when CURRENT_UNIVERSAL_SEGMENT omitted them.
 - Silent shots: state silence explicitly; do not invent dialogue.
 
+Order, blocking and two-sided dialogue (hard rules):
+- Cause before effect; arrival before address. The addressee of a line must already be on screen, or enter earlier in this clip; if the source order is inverted, put the required entrance/setup before the line and reaction while keeping the exact dialogue and story events. Never let a line precede the entrance it depends on.
+- Blocking continuity: keep screen left/right, facing, distance and prop sides from the previous shot/beat; no unmotivated flips, axis jumps or teleporting.
+- Two-sided dialogue: every dialogue beat must include the speaker's visible delivery and the listener's immediate reaction; if the clip only films one side, show the other party's reaction in an adjacent beat. Never run a chain of one-sided dialogue-only beats.
+
 Reference images — CRITICAL (applies to every子分镜 line’s prose):
 - Use ONLY IMAGE_SLOT_MAP tokens @图片1, @图片2, … (Arabic digits).
-- Follow CHARACTER_IMAGE_BINDING and IMAGE_SLOT_MAP: only the 场景 slot carries environment/lighting/set; character slots carry face/body/costume; the 衔接首帧 slot is the previous shot's last frame - use it only for the opening continuation, never for appearance.
+- Follow CHARACTER_IMAGE_BINDING and IMAGE_SLOT_MAP: only the 场景 slot carries environment/lighting/set; character slots carry face/body/costume; the 上一镜画面 slot is the previous shot's layout/blocking reference (prefer its final video frame, otherwise its storyboard image) - use it only for layout, lighting direction, camera side and blocking, never as a hard first frame or for appearance.
 - Spacing: ASCII space after each @图片N before following Chinese/Latin.
 - No @姓名 as image token; no markdown.
 
@@ -1554,16 +1752,16 @@ Camera design (applies to every 分镜 line, outranks emotion wording):
 - ONE primary camera move per line; a settling clause stating the landing spot is MANDATORY; never stack two axes (push + lateral, pan + tracking).
 - Choose by content: dialogue/expression/prop detail -> static or very slow push; subject moves in frame -> tracking or single-direction pan; scene change / establishing / beat end -> pull or crane; rising pressure -> push; high-energy action -> pan/whip/orbit at most once.
 - No crossing the axis and no whiplash: keep the same side as the previous shot (or make a shot/reverse-shot pair); if the previous shot panned right, do not pan left in the next one without a cut.
-- The FIRST 分镜 line must continue from the previous shot's landing spot (承接上一镜落点), never re-establish the scene.
+- The FIRST 分镜 line must continue the previous shot's space, blocking and action state (承接上一镜落点); a new camera angle/framing is allowed if it keeps blocking continuity. Never re-establish the scene.
 
 Pacing & M selection (professional):
-- Read SHOT_PACING_AND_POSITION, EPISODE_SCRIPT, NEIGHBOR_* , STORYBOARD FIELDS (movement, shot_type, dialogue density). Increase M for rapid reversals / climax / montage-like pressure; use M=1 for a single sustained long-take feel when the script implies it.
+- Read SHOT_PACING_AND_POSITION, EPISODE_SCRIPT, NEIGHBOR_* , STORYBOARD FIELDS (movement, shot_type, dialogue density). Only when MULTI_BEAT_OUTPUT is present may you increase M for rapid reversals / climax / montage-like pressure; otherwise M must stay 1.
 - Never change the **total** seconds: T1+…+TM must equal TOTAL_CLIP_SECONDS.
 
 Scene reference layout — CRITICAL (when SCENE_REFERENCE_LAYOUT applies):
 - Reference may be multi-panel; do NOT make the final video mimic grids. Each子分镜 line’s prose should reinforce: one continuous full frame, no split-screen collage in the delivered clip.
 
-If CURRENT_UNIVERSAL_SEGMENT is non-empty, preserve narrative beats but rewrite to satisfy MULTI_BEAT_OUTPUT, duration sum, and IMAGE_SLOT_MAP.`;
+If CURRENT_UNIVERSAL_SEGMENT is non-empty, preserve narrative beats but rewrite to satisfy the USER-message output contract (SINGLE_SHOT_OUTPUT or MULTI_BEAT_OUTPUT), duration sum, and IMAGE_SLOT_MAP.${rulesBlock}`;
 }
 
 /**
@@ -1572,12 +1770,14 @@ If CURRENT_UNIVERSAL_SEGMENT is non-empty, preserve narrative beats but rewrite 
 function getUniversalOmniPolishPrompt() {
   return `${getUniversalOmniSegmentPrompt()}
 
-ADDITIONAL_POLISH_MODE (short drama enhancement — still MUST obey MULTI_BEAT_OUTPUT, TOTAL_CLIP_SECONDS sum, IMAGE_SLOT_MAP, LINE3_REQUIRED above):
+ADDITIONAL_POLISH_MODE (short drama enhancement — still MUST obey the USER-message output contract (SINGLE_SHOT_OUTPUT or MULTI_BEAT_OUTPUT), TOTAL_CLIP_SECONDS sum, IMAGE_SLOT_MAP, LINE3_REQUIRED above):
 - You receive FULL_EPISODE_SCRIPT plus NEIGHBOR blocks and structured fields. Use them only for **continuity** and **information completeness**; do NOT invent plot absent from SCRIPT + STORYBOARD FIELDS + CURRENT omni draft.
 - **Information parity**: every script-relevant fact must appear across the子分镜 lines (lines 4…3+M), without losing information when expanding; if the draft was an old SoulLens single-line, **rewrite** into this multi-beat block; keep the same facts and total seconds.
 - **Re-polish / anti-stagnation**: USER may click polish repeatedly on the same draft. Each response MUST deliver **substantially rephrased** Chinese on lines 1, 2 (if M changes), and all子分镜 body lines — same facts, same total seconds, same @图片 bindings, but **not** a copy-paste of CURRENT_OMNI_DRAFT except line 3 which must stay **character-identical** to LINE3_REQUIRED. If you would otherwise output nearly identical prose, deliberately vary verbs, clause order, and camera wording while preserving meaning.
 - **Short drama rhythm**: vertical-drama density — stakes, micro-expressions, blocking, camera motion; distribute across beats when M>1.
+- **Order, blocking & two-sided dialogue**: preserve causality (arrival before address; entrance/setup before the line/reaction that depends on it) and character left/right/facing continuity. Every dialogue beat must retain the speaker's visible delivery and the listener's immediate reaction; never repair a line by dropping the action it depends on.
 - **Inner monologue & dialogue**: brief 心想 / 「」 only when supported by DIALOGUE / NARRATION / SCRIPT / draft. When DIALOGUE_VERBATIM is present, **every** listed line must remain verbatim in 「」 after polish; rephrase motion/camera text freely but **not** quoted dialogue.
+- **No dialogue echo**: keep every quoted line verbatim and in exactly one quoted occurrence. If the draft repeated or paraphrased any of its words in action, performance, camera or sound descriptions, remove those echoes and refer to the line only with temporal anchors such as 「话音收尾时」/「说到后半句时」/「念到最后一个字时」.
 - **Neighbors**: align entry/exit with NEIGHBOR_* ; no redundant retelling of the previous shot.
 - **SINGLE_SHOT_OUTPUT**: when the USER message contains that marker, keep exactly one「分镜1： <TOTAL>秒:」line covering the whole clip (rewrite the draft into a single continuous shot; do not introduce 分镜2 or cuts).
 - **USER_POLISH_NOTE (highest priority within hard constraints)**: when present, every clause must be visibly implemented in the「分镜k」lines. A requested position/placement change MUST appear with explicit 左/右/前/后/距离 wording; never silently keep the draft's original wording for the aspect the user asked to change. A position change requested by the note **overrides** PREV_UNIVERSAL_SEGMENT / LAYOUT_CONTRACT for this shot (treat the note as the newest fact). If a clause conflicts with a hard constraint (台词原文、总时长、@图片N 绑定、剧本事实), keep the constraint and implement the rest — do not skip the whole note.

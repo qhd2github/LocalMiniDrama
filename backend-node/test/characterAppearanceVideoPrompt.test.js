@@ -24,8 +24,9 @@ function createTestDb() {
       image_prompt TEXT, video_prompt TEXT, characters TEXT,
       shot_type TEXT, angle TEXT, angle_h TEXT, angle_v TEXT, angle_s TEXT,
       movement TEXT, lighting_style TEXT, depth_of_field TEXT,
+      layout_description TEXT, emotion TEXT, emotion_intensity INTEGER,
       segment_index INTEGER, segment_title TEXT, creation_mode TEXT,
-      universal_segment_text TEXT, status TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT
+      universal_segment_text TEXT, link_tail_prev INTEGER DEFAULT 1, status TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT
     );
     CREATE TABLE characters (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,8 +105,9 @@ describe('视频提示词不写人物外貌/衣着（交给参考图）', () => 
       null,
       { characterAppearances: { '1': '「林薇」素色连衣裙，丸子头', 'name:林薇': '「林薇」素色连衣裙，丸子头' } }
     );
-    const row = db.prepare('SELECT video_prompt FROM storyboards WHERE episode_id = 1 AND deleted_at IS NULL').get();
+    const row = db.prepare('SELECT video_prompt, link_tail_prev FROM storyboards WHERE episode_id = 1 AND deleted_at IS NULL').get();
     assert.ok(row.video_prompt && row.video_prompt.length > 0);
     assert.doesNotMatch(row.video_prompt, APPEARANCE_RE);
+    assert.equal(Number(row.link_tail_prev), 1);
   });
 });

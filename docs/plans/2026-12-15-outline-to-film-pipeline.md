@@ -1,6 +1,6 @@
 # 故事梗概 → 成片：自动制片流水线设计方案
 
-> 日期：2026-12-15 · 状态：设计提案（未实现）· 基线：LocalMiniDrama v1.2.15 工作区
+> 日期：2026-12-15 · 状态：Phase 1 分步实施中（Step 1、Step 2a、Step 2b 已完成；分镜提示词已按“经典一镜一动作 / 全能多拍”分轨，待验证）· 基线：LocalMiniDrama v1.2.15 工作区
 
 ## 0. 摘要
 
@@ -471,3 +471,206 @@ GET    /api/v1/productions/:id/events                  // SSE（可选；首版�
 5. **剪辑深度**：先做拼接 + 对白字幕 + 人物花字姓名 + 响度，还是需要转场/音乐？
 
 确认后，建议直接从 Phase 1 的 `productions / production_steps` + 服务端 runner 开始，先不碰现有手动流程。
+
+## 14. 实施记录
+
+### Step 1：服务端制片单基础 + 梗概 → 剧本（2026-12-15）
+
+已完成，等待验证后再进入 Step 2（资产提取 + 分镜）。
+
+已落地：
+
+- 迁移 `backend-node/migrations/30_productions.sql`：`productions`、`production_steps`（含 `(production_id, COALESCE(episode_id, 0), step_key)` 唯一索引）。
+- 服务端编排：`backend-node/src/services/production/`（runner、store、gates、waitForTask、registry、steps/script）与 `productionService.js`。
+  - 步骤顺序由 registry 定义，按 `input_hash` 跳过未变化步骤，输入变化时失效重跑。
+  - 审批绑定 `input_hash`；`config.gates` 可按步骤设 `review` / `auto`。`script` 默认 `review`。
+  - 重启恢复：`taskService.failOrphanedAsyncTasksOnStartup` 之后自动把 `running` 的制片单续跑，中断步骤回到 `pending`。
+  - 台词/旁白等后续步骤尚未接入；当前只有 `script` 步骤；v1 只允许 `episode_count = 1`。
+- REST 路由（`backend-node/src/routes/productions.js`，已挂载到 `/api/v1`）：
+  - `POST /productions`：`{ title?, premise, config? }`，默认自动启动。
+  - `GET /productions`、`GET /productions/:id`、`POST /productions/:id/run`。
+  - `POST /productions/:id/steps/:stepKey/approve` / `reject`，可带 `expectedInputHash`、`comment`。
+- 剧本步骤复用 `storyGenerationService.startStoryGeneration`，等待 `async_tasks` 完成后汇总 `episodes`，并把模型偶发的 `U+FFFD` 替换字符从已保存剧本中清除。
+- 前端入口尚未接入（计划在 Step 6 做最小向导页）；现有「一键全流程」暂未改动。
+
+自动化验证：
+
+- 新增 `productionService.test.js`、`productionScriptStep.test.js`、`productionRoutes.test.js`，共 17 个测试全部通过；
+- 全量后端测试中另有 4 个与本步无关的既有/环境失败（临时目录权限、旧测试库缺列、网络回退），未改动的相关代码路径不涉及本步新增文件。
+
+接口实测：
+
+- `POST /api/v1/productions` 创建梗概并自动启动；
+- 约 6 秒后 `status = waiting_approval`，剧本入库；
+- 带 `expectedInputHash` 调 approve（或 reject）后，制片单继续或停在等待态；
+- 验证样本：`production_id = 1`、`drama_id = 4`（《自动流水线验证·雪夜来信》），审批后状态 `completed`。
+
+## 15. 剧本扩写质量审查（2026-12-15，供 Step 2 参考）
+
+以当前库中最新一版 `drama_id=4 / episode_id=8` 的剧本《破庙死讯》（990 字、4 场、对白 196 字、动作 534 字）为准，使用当前人物/场景/道具提取提示词做了一次**不落库**的 dry-run。结论：格式基本合规、可读，但直接进入资产提取和分镜会带入几类确定性问题。
+
+| dry-run | 实际结果 | 问题 |
+|---|---|---|
+| 人物提取 | 沈砚、赵屠、老和尚（3 人） | 场 1 有台词、场 3 人物行出现的「伙计」没有被提取；人物提取提示词明确要求「有名字的角色」，而剧本用「伙计」「两个伙计」这种泛称 |
+| 场景提取 | 破庙、破庙供桌后、破庙庙门、破庙地窖口（4 个） | 4 个场头都是同一「破庙」的机位/局部，不是可复用地点资产；场 4 实际主要发生在「地窖内」，场头却写成「地窖口」 |
+| 道具提取 | 朱砂密信、铁烛台、半块玉牌、麻绳（4 个） | 麻绳被判为「关键证物」属于过度提取；「半块玉牌」没有表达「两块一对」；「信」的名称由模型自定，跨集容易重复建资产 |
+
+其他发现：
+
+- 剧本没有给人物任何外形/服装锚点，人物提取会自行脑补（例如赵屠的「左颊旧刀疤」）；这些脑补一旦入库就会成为「共通资产」的事实。
+- `人物：` 行与实际出场不一致：场 1 的伙计出现在动作和台词中但人物行没有；场 2 的赵屠在门外可见但人物行没有；场 3 末尾老和尚已经出现但人物行没有。动作行大量用「他」，多人同场时指代不够明确。
+- 分镜提示词直接接收完整 `script_content`，末尾的 `钩子类型：身份` 也会原样进入；当前代码没有剥离。分镜的 `characters` 只能用已提取角色 ID，缺少「伙计」时会出现「有台词/有动作但没有角色引用」的镜头。
+- 时长不稳定：同一梗概上一版约 1425 字，这一版 990 字；按分镜提示词自己的估算口径（对白约 4.5 字/秒、动作约 12 字/秒）约 84–102 秒，贴近 90–120 秒的下限，脚本步骤目前没有时长估算校验。
+- 当前扩写提示词是「红果竖屏爽剧」四拍模板，本集更偏悬疑调查，没有出现模板要求的「技能可视化/反制」爽点。如果后续要覆盖悬疑等题材，四拍和爽点规则需要按题材参数化。
+- **流程一致性**：15:36 剧集被重新生成成 990 字的新版，但 `production_id=1` 的步骤 artifact 仍是上一版摘要，状态仍为 `completed / approved`。当前审批只绑定输入 `input_hash`，没有绑定实际剧本内容；Step 2 若直接读最新 `episodes.script_content` 进行资产/分镜，会绕过已批准版本。需要在 Step 2 前补 `output_hash`/内容漂移检测。
+- **接入注意**：`characterGenerationService` 在未传 `outline` 时使用 `dramas` 的标题/简介/类型，不是当前集剧本；前端一键流程通过显式传 `outline = scriptContent` 规避了这一点，制片单的 `assets` 步骤也必须显式传入当前剧本。
+
+建议在 Step 2 前/中处理：
+
+1. 扩写提示词：场头只写可复用地点，不写机位/局部；同一地点换机位不拆场，实际进入新空间才另起场头；有台词或有戏剧功能的角色必须有稳定姓名/代号；`人物：` 行必须覆盖本场实际出场的全部有名角色；动作行写明动作主体；关键道具全篇同名。
+2. 资产步骤：提取后做「台词说话人 → 角色」「场头 → 场景」的映射校验；场景资产按可复用地点合并去重；增加资产审批门（至少先审人物/场景列表），再进入图片/视频生成。
+3. 流程：审批绑定实际剧本内容 hash；外部重新生成或编辑让审批失效；步骤 artifact 摘要与最新内容保持同步。
+4. Step 2 的 `assets` 步骤必须把当前 `script_content` 作为人物/场景/道具提取的输入（尤其人物提取的 `outline`），并确保三类资产先于分镜生成。
+
+## 16. 实施记录：Step 2a（扩写提示词 + 漂移检测 + 资产提取校验）
+
+2026-12-15 完成，等待验证；分镜阶段（Step 2b）尚未接入。
+
+### 16.1 扩写提示词
+
+中文与英文的 `story_expansion` 提示词都新增了资产/分镜边界规则：
+
+- 场景头只写可复用地点（如「破庙正殿」「破庙地窖」），不写机位、方位或局部；同地点换机位不另起场；每集尽量不超过 3 个可复用地点。
+- 有台词、推动剧情或反复出现的角色必须有稳定姓名/代号；无名群演不得有台词或成为动作主体；`人物：` 行覆盖本场全部实际出场的有名角色；多人同场的动作行必须写明动作主体。
+- 关键道具使用统一名称；信件/告示等关键信息必须由角色读出来或用台词确认，不依赖画面中的长段文字。
+
+### 16.2 内容漂移检测
+
+- `production_steps` 新增 `output_hash`（迁移 `31_production_output_hash.sql`）。
+- 步骤可定义同步的 `getOutputHash(ctx)` / `buildArtifact(ctx)`；runner 在步骤成功后写入产出指纹，并在每次推进前检测变化。
+- 审批后若剧本被外部编辑或重新生成：runner 会把审批重置为 `pending`，刷新 artifact，停在等待确认；需重新 approve 才能继续。审批时会把审批绑定到当前输出内容；审批前的编辑会被接受并刷新摘要。
+- `GET /productions/:id` 新增 `has_drift`，步骤新增 `output_hash`、`output_drift`、`approval_stale`、`awaiting_approval`。`production_id=1` 因为先审批后又被重新生成，现在会显示 `has_drift=true`，需要重新确认。
+- 剧本步骤的 artifact 现在包含 `estimated_duration_sec`、`hook_type`、`warnings`。确定性校验包括：场次人物行漏列说话人、缺少钩子类型、按 4.5 字/秒对白 + 12 字/秒动作估算时长超出 90–120 秒。
+
+### 16.3 资产提取步骤
+
+- registry 顺序：`script` → `assets`；`assets` 依赖 `script`，默认 gate 为 `review`。
+- `assets` 步骤顺序调用现有角色/场景/道具提取服务；人物提取显式传入当前 `script_content` 作为 `outline`；三类任务各自等待完成。
+- 提取后校验并写入 artifact（作为软告警，由资产审批门处理）：
+  - 台词说话人/人物行中的名字是否都提取为角色；
+  - 场头地点是否都能映射到场景；
+  - 场景地点是否存在前缀包含关系（提示可能应合并为同一可复用场景）。
+- artifact 同时包含角色/场景/道具摘要及三类任务 ID。
+
+### 16.4 验证
+
+- 用新提示词做了一次不落库试生成：`破庙死信`，1373 字；场头收敛为`破庙正殿`/`破庙柴房`两个可复用地点（4 场复用）；人物只有沈砚、赵屠，人物行与说话人一致；试提取得到 2 个角色、2 个场景、6 个道具，资产校验无告警；按新时长估算为 129.2 秒，触发 90–120 秒上限告警（说明资产适配已改善，但篇幅仍可能超目标，留待审批判断）。
+- 相关新增/修改测试 30 项全部通过；全量后端测试仍有 4 项与本轮无关的既有/环境失败（agent 审批测试临时目录权限、agent-tools 旧测试库缺列、尾帧临时文件权限、图片回退测试网络返回 HTML）。
+
+## 17. 实施记录：Step 2b（分镜阶段）
+
+2026-12-15 完成，等待验证；分镜图/首尾帧（Step 3）尚未接入。
+
+### 17.1 步骤与配置
+
+- registry 顺序为 `script` → `assets` → `storyboard`；`storyboard` 依赖 `assets`，默认 `gate = review`。
+- 分镜步骤复用 `episodeStoryboardService.generateStoryboard`（通过 `dramaService.generateStoryboard`），发起异步任务、等待 `async_tasks` 完成，再读取当前分镜并校验。任务返回 0 条分镜时步骤失败；截断/连接中断但已保存部分分镜时步骤成功，并在 artifact 中给出 `STORYBOARD_GENERATION_TRUNCATED` 告警。
+- 生成前做资产前置校验：必须有至少 1 个角色和 1 个场景，否则直接失败，不消耗分镜生成。
+- `config.storyboard` 支持以下生成参数（均为可选）：
+
+```json
+{
+  "target_duration_sec": 90,
+  "storyboard": {
+    "count": 18,
+    "video_duration": 90,
+    "include_narration": false,
+    "universal_omni": false,
+    "model": "可选文本模型"
+  }
+}
+```
+
+- `video_duration` 未给时使用 `target_duration_sec`；`model` 未给时回退 `config.models.storyboard`，再回退系统默认文本模型。
+- 分镜 `input_hash` 包含：剧本指纹、当前资产指纹、上述生成参数。因此剧本、资产设定或生成参数变化都会触发分镜重跑。
+- `assets` 步骤补上了 `output_hash` 与可刷新 artifact：审批后手工修改角色/场景/道具设定，资产步骤会显示 `output_drift/approval_stale`，流转到该步骤时停在等待重新确认，不会带着旧资产审批进入分镜。
+- 分镜 `output_hash` 只覆盖会影响审批的创作字段（镜号、时长、台词/动作、场景与角色/道具引用、提示词、全能文案等），不包含视频 URL、封面、状态等生成结果字段；审批后手工改分镜内容会导致下游无法继续，必须重新确认。
+
+### 17.2 分镜确定性校验
+
+步骤 artifact 中的 `warnings` 目前覆盖：
+
+- `STORYBOARD_EMPTY`：没有任何分镜；
+- `STORYBOARD_NUMBER_INVALID` / `STORYBOARD_NUMBER_DUPLICATE` / `STORYBOARD_NUMBER_GAP`：镜号非法、重复或不连续；
+- `STORYBOARD_DURATION_INVALID` / `STORYBOARD_DURATION_OUT_OF_RANGE`：缺少时长，或不在当前服务支持的 4–15 秒范围；
+- `STORYBOARD_DIALOGUE_TOO_LONG`：对白 + 旁白按 4.5 字/秒估算超过本镜时长 0.5 秒以上；
+- `STORYBOARD_TOTAL_DURATION_DEVIATION`：计划总时长与目标时长偏差超过 `max(10 秒, 目标 × 20%)`；
+- `STORYBOARD_CHARACTER_REF_INVALID` / `STORYBOARD_SCENE_REF_INVALID` / `STORYBOARD_PROP_REF_INVALID`：引用了不存在的资产；
+- `STORYBOARD_DIALOGUE_SPEAKER_NOT_EXTRACTED` / `STORYBOARD_SPEAKER_NOT_IN_SHOT`：说话人不是已提取角色，或不在此镜角色引用中；
+- `STORYBOARD_SCENE_NOT_LINKED` / `STORYBOARD_SCENE_NOT_EXTRACTED` / `STORYBOARD_SCENE_MISSING`：场景未绑定、无法匹配已提取场景或缺失；
+- `STORYBOARD_IMAGE_PROMPT_MISSING` / `STORYBOARD_VIDEO_PROMPT_MISSING` / `STORYBOARD_UNIVERSAL_TEXT_MISSING`：提示词或全能文案缺失；
+- `STORYBOARD_CONTENT_EMPTY`：动作、对白、旁白都为空。
+
+这些校验只产出告警供审批判断，不会自动改分镜或删除数据。
+
+### 17.3 审批与验证
+
+- 分镜 artifact 包含：集信息、分镜/角色/场景/道具数量、目标总时长、计划总时长及偏差、生成参数、每条分镜的摘要（角色/道具名称、台词、动作、场景、时长、提示词预览）和告警列表。完整数据仍以 `storyboards` 表及现有分镜接口为准。
+- 分镜步骤默认停在 `waiting_approval`；调用 `POST /api/v1/productions/:id/steps/storyboard/approve` 后（后续尚无步骤）制片单变为 `completed`。修改分镜后重新运行/审批会按内容指纹要求重新确认。
+- 新增测试：`productionStoryboardValidation.test.js`、`productionStoryboardStep.test.js`；扩展 `productionService.test.js` 与 `productionAssetsStep.test.js`。相关 8 个测试文件共 42 项全部通过。
+- 全量后端测试：531 项，524 通过、4 项失败（与上一轮相同的既有/环境问题：agent 审批临时目录 EPERM、agent-tools 旧测试库缺 `universal_segment_text` 列、尾帧临时文件权限、图片回退测试返回 HTML）、3 项跳过。本轮没有新增失败。
+- 真实接口验证（`production_id=2`，`drama_id=5`，`episode_id=9`，`script/assets` 使用 auto 门、`storyboard` 使用 review 门）：
+  - 剧本《破庙血信》1164 字，估算 107.3 秒，剧本校验无告警；
+  - 资产 2 个角色（沈砚、赵屠）、1 个场景（破庙正殿）、6 个道具，资产校验无告警；
+  - 分镜 20 条、计划总时长 81 秒（目标 90 秒，偏差在允许范围内），无资产引用/镜号/时长范围/提示词告警；仅 3 条 `STORYBOARD_DIALOGUE_TOO_LONG`（第 9、14、18 镜，约 5.1/6.4/5.8 秒压在 4 秒镜头里）；
+  - 制片单停在 `waiting_approval / storyboard`，未替用户批准。
+- `production_id=1` 仍是 Step 2a 留下的漂移样本，`has_drift=true`，未自动批准；其 `assets`/`storyboard` 步骤行会在下次运行或重新审批时补齐。
+
+## 18. 修订：分镜分轨（经典 / 全能）+ 镜头语言 + 生成链路修正
+
+2026-12-15，按用户选择改为 **C（两种模式分开）**，等待验证。
+
+### 18.1 经典模式与全能模式分开
+
+- **经典模式（`universal_omni=false`，默认）**：一镜一动作节拍、一条主运镜，禁止内部切镜或多个独立动作。无对白动作镜遵守节奏上限（默认 5 秒）；含对白镜按 4.5 字/秒保证台词读完，可延长到 15 秒。每个镜头都必须是一个完整的电影镜头设计。
+- **全能模式（`universal_omni=true`）**：每个分镜可包含 1–8 个 beat，按原有的多子分镜段落格式输出 `creation_mode="universal"` 和 `universal_segment_text`；每个 beat 只做一个动作和一条主运镜。不再套用经典模式的“一镜一动作”和单镜 5 秒上限，节奏拆分也不会自动拆全能分镜。
+- `getStoryboardSystemPrompt` / `getStoryboardUserPromptSuffix` 增加 `universalOmni` 模式参数；服务在组装提示词之前确定模式，再分别生成提示词。
+- 删除原先“用户指定分镜数量优先、可以合并动作”的硬覆盖。分镜数量改为 **±20% 软目标**，总时长 ±10%，与生成提示词及校验口径一致；不得为了凑数合并独立动作或删减对白。
+
+### 18.2 镜头语言与人物情绪
+
+- 中英文分镜提示词都新增并要求：每一镜必须用景别、机位角度、运镜、构图、前后景、光线、色彩和声音交代当下空间；环境、光线、陈设和声音氛围要具体；人物情绪必须通过表情、眼神、姿态、呼吸和手部表演体现，不能只写“谁做了什么”。
+- `layout_description` 恢复全链路：从 AI 分镜对象提取，写入 SQLite（含流式增量保存），从分镜列表/单条查询返回，进入步骤 artifact 和 `output_hash`。此前模型会返回布局合同，但服务层丢弃、数据库全为 `null`。
+- `emotion`、`emotion_intensity` 同样持久化并展示；此前只参与服务端拼提示词，不落库。
+
+### 18.3 生成链路与校验修正
+
+- 分镜提示词前剥离 `钩子类型：` 元信息行，不改数据库中原始剧本。
+- 全局 `storyboard_pace` / `storyboard_max_shot_seconds` 在组装提示词前注入，修复设置页改节奏后提示词不生效、后处理却生效的问题。
+- 任务结果里的 `total_duration` / `batch_total_duration` 改为按真正落库的分镜重算；此前模型原始时长为 72 秒，保存夹取后数据库为 81 秒，任务结果仍写 72。
+- 分镜提示词生成版本 `mode-aware-cinematic-v1` 计入 `input_hash`，后续调整生成逻辑时会触发重跑。
+- 分镜 artifact 增加：`target_storyboard_count`、`dialogue_coverage`（剧本每句对白是否逐字进入分镜）、每条分镜的 `layout_description`、`atmosphere`、`emotion`、`emotion_intensity`。
+- 新增校验：
+  - `STORYBOARD_SCRIPT_DIALOGUE_MISSING`：剧本对白未进入分镜；
+  - `STORYBOARD_COUNT_DEVIATION`：实际镜数超出目标 ±20%；
+  - `STORYBOARD_TOTAL_DURATION_DEVIATION` 的容差改为与生成提示词一致的 ±10%；
+  - 资产侧新增 `ASSET_DUPLICATE_SCENE`，专门抓同地点+同时间的精确重复场景；`人物：` 行支持空格分隔（如“沈砚 赵屠”），避免把两个角色误判成一个名字。
+
+### 18.4 验证
+
+- 相关测试 87 项全部通过；全量后端 546 项中 539 通过、4 项仍有既有的临时目录/旧测试库/ffmpeg/网络回退失败、3 项跳过，本轮无新增失败。
+- 经典模式实跑样本（`production_id=3`、`drama_id=6`、`episode_id=10`，`script/assets` auto、`storyboard` review）：
+  - 剧本 818 字，估算 68.8 秒（低于 90–120 秒，已由剧本步骤标出）；角色 2 个、场景 4 条、道具 4 个；
+  - 分镜 21 条、计划总时长 93 秒（目标 90 秒，偏差在 ±10% 内；目标 18 镜，±20% 软范围内）；
+  - 21/21 条分镜都有非空 `layout_description` 和 `emotion`，`emotion_intensity` 也有值；
+  - 分镜的 `dialogue_coverage` 为 15/16，漏掉 `沈砚：躲雨，不碍你事。`，已通过 `STORYBOARD_SCRIPT_DIALOGUE_MISSING` 标出；
+  - 任务结果的 `total_duration` 与数据库实际总时长均为 93 秒（此前 72/81 不一致的问题已不存在）；
+  - 资产步骤提取出 4 条完全相同的 `破庙正殿（夜）`；代码修复后用当前逻辑只读复算，已能报 `ASSET_DUPLICATE_SCENE`，不再误报 `ASSET_MISSING_CHARACTER`（“沈砚 赵屠”空格分隔的解析问题）。
+- 全能模式已通过中英文提示词单测覆盖，尚未做真实模型出片验证。
+- `production_id=2` 是 Step 2b 初版样本，因后续输出/输入哈希变化现在 `has_drift=true`；`production_id=3` 是当前版本的经典模式样本。
+
+### 18.5 尚未处理
+
+- 剧本仍可能漏掉短台词；目前只做确定性告警并经审批门拦住，暂未做自动重试或用对白清单强制补齐。
+- 完全重复的场景资产目前只告警，未自动合并/去重。
+- 多集支持、按集过滤资产、生成前保留旧分镜、Step 3（角色/场景/道具图 + 首尾帧）仍待后续步骤。

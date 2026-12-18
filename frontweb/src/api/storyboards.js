@@ -143,7 +143,7 @@ export const storyboardsAPI = {
   upscale(id, body) {
     return request.post(`/storyboards/${id}/upscale`, body || {})
   },
-  /** 尾帧衔接：提取当前分镜视频最后一帧，设为下一个分镜的首帧 */
+  /** 上一镜布局参考：优先提取当前分镜视频最后一帧；没有成片时可回退到分镜图 */
   linkTailFrame(id, data) {
     return request.post(`/storyboards/${id}/link-tail-frame`, data || {})
   },

@@ -10,6 +10,7 @@ import {
   toAbsoluteMediaUrl,
 } from '@/utils/canvasWorkflow'
 import { dramaUsesFirstLastFrame, sbVideoFirstLastUrls } from '@/utils/storyboardMedia'
+import { applyVideoAspectRatioToPrompt } from '@/utils/videoAspect'
 
 async function pollTaskSimple(taskId, options = {}) {
   if (!taskId) return { status: 'failed', error: '缺少 task_id' }
@@ -56,7 +57,9 @@ export async function runVideoStep(drama, sb, genOpts) {
   }
   const absoluteFirst = toAbsoluteMediaUrl(imgPath)
   const absoluteLast = last ? toAbsoluteMediaUrl(last) : undefined
-  const prompt = sb.video_prompt || sb.polished_prompt || sb.image_prompt || sb.description || ''
+  const videoAspect = genOpts.videoAspectRatio || genOpts.aspectRatio
+  const rawPrompt = sb.video_prompt || sb.polished_prompt || sb.image_prompt || sb.description || ''
+  const prompt = applyVideoAspectRatioToPrompt(rawPrompt, videoAspect)
   const res = await videosAPI.create({
     drama_id: drama.id,
     storyboard_id: sb.id,
@@ -65,7 +68,7 @@ export async function runVideoStep(drama, sb, genOpts) {
     first_frame_url: absoluteFirst || undefined,
     last_frame_url: absoluteLast,
     style: genOpts.style || undefined,
-    aspect_ratio: genOpts.aspectRatio,
+    aspect_ratio: videoAspect,
     resolution: genOpts.videoResolution || undefined,
     duration: sb.duration || undefined,
   })

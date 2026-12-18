@@ -104,6 +104,13 @@ test('H3 配乐：英文化结果进 non_diegetic_music，没给才退回 N/A', 
   }).json);
   assert.equal(noMusic.non_diegetic_music, '低音弦乐', '英文化没给时退回文案里的配乐，而不是丢掉');
 
+  const wronglyDropped = JSON.parse(assembleH3Prompt(refPreview, {
+    body: 'English body.',
+    soundscape: 'No voices.',
+    music: 'N/A',
+  }).json);
+  assert.equal(wronglyDropped.non_diegetic_music, '低音弦乐', '英文化把已请求的配乐写成 N/A 时不能悄悄丢掉');
+
   const base = assembleH3Prompt({ mode: 'T2VA', prompt: 'integrated_multimodal_description: x' }, {
     body: 'English body.',
     soundscape: 'No voices.',
@@ -112,12 +119,12 @@ test('H3 配乐：英文化结果进 non_diegetic_music，没给才退回 N/A', 
   assert.match(base.prompt, /non_diegetic_music: A single sustained drone\./);
 });
 
-// ── 尾帧衔接关闭时，提示词不能再把「衔接首帧」占成 @图片1 ──
-test('尾帧衔接开关关闭时，bundle 不把上一镜末帧当参考槽位', () => {
+// ── 参考上一分镜画面关闭时，提示词不能再把「上一镜画面」占成 @图片1 ──
+test('参考上一分镜画面开关关闭时，bundle 不把上一镜画面当参考槽位', () => {
   const lib = require('../src/services/universalSegmentPromptBundle');
   const fs = require('fs');
   const src = fs.readFileSync(require('path').join(__dirname, '..', 'src/services/universalSegmentPromptBundle.js'), 'utf8');
-  assert.match(src, /Number\(sb\.link_tail_prev\) === 1 && sb\.first_frame_image_id/, '槽位必须由 link_tail_prev 开关控制');
+  assert.match(src, /Number\(sb\.link_tail_prev\) === 1 && hasPrevStoryboard/, '槽位必须由 link_tail_prev 开关 + 是否有上一镜控制');
   assert.match(src, /link_tail_prev/, 'SELECT 必须带出 link_tail_prev');
   assert.equal(typeof lib.buildUniversalSegmentUserPromptBundle, 'function');
 });

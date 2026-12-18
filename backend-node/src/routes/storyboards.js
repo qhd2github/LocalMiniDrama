@@ -288,6 +288,18 @@ function normalizeUniversalSegmentAtImageSpacing(text) {
   );
 }
 
+/**
+ * 最终视频 prompt 里只应出现视频模型能理解的描述。
+ * 生成端内部块名（CHARACTER_IMAGE_BINDING / IMAGE_SLOT_MAP）若被模型抄进正文，
+ * 视频模型并没有这些块的上下文，统一改成普通语言。
+ */
+function normalizeUniversalPromptLabels(text) {
+  if (!text || typeof text !== 'string') return text;
+  return text
+    .replace(/按\s*CHARACTER_IMAGE_BINDING\s*对应/g, '以对应人物参考图为准')
+    .replace(/按\s*IMAGE_SLOT_MAP\s*对应/g, '以对应参考图为准');
+}
+
 function routes(db, log) {
   return {
     create: (req, res) => {
@@ -662,6 +674,7 @@ function routes(db, log) {
         let text = String(out).trim();
         text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
         text = normalizeUniversalSegmentAtImageSpacing(text);
+        text = normalizeUniversalPromptLabels(text);
         const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
         text = extInfo.text;
         const nowIso = new Date().toISOString();
@@ -730,6 +743,7 @@ function routes(db, log) {
       let text = String(finalRaw).trim();
       text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
       text = normalizeUniversalSegmentAtImageSpacing(text);
+      text = normalizeUniversalPromptLabels(text);
       const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
       text = extInfo.text;
       const nowIso = new Date().toISOString();
@@ -798,6 +812,12 @@ function routes(db, log) {
       const polishPassStamp = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
       // 用户本次的具体修改意见（可选）：只提意见、不改草稿，让模型按意见润色
       const polishNote = String((req.body && req.body.polish_note) || '').trim().slice(0, 600);
+      const draftBeatCount = Number((draft.match(/生成一个由以下\s*(\d+)\s*个分镜组成的视频/) || [])[1]) || 0;
+      const structureRetention = built.multiBeatAllowed
+        ? draftBeatCount > 1
+          ? `STRUCTURE_RETENTION（硬性）: 当前稿有 ${draftBeatCount} 个子分镜。成稿必须保留至少 ${draftBeatCount} 个，不得合并成更少；可按内容增加到最多 8 个；每个 Tk>0 且总和 = TOTAL_CLIP_SECONDS。`
+          : 'STRUCTURE_RETENTION（硬性）: 当前稿只有 1 个子分镜；若正文包含 2 个及以上必须按顺序完成的独立动作、需要两种机位/运镜阶段、或含对白且需要双方反应，必须拆成 2–8 个子分镜，不得继续塞在 1 个 beat。'
+        : null;
       const polishUserPrompt = [
         'TASK: POLISH_UNIVERSAL_OMNI_SEGMENT',
         `POLISH_PASS_STAMP: ${polishPassStamp}`,
@@ -811,6 +831,7 @@ function routes(db, log) {
             ].join('\n')
           : null,
         'POLISH_REFRESH（多次点击「润色」时强制）: 在严格遵守 MULTI_BEAT_OUTPUT、子分镜秒数之和=TOTAL_CLIP_SECONDS、IMAGE_SLOT_MAP、不编造剧本外情节的前提下，**本轮输出须与 CURRENT_OMNI_DRAFT 在中文表述上有明显差异**（换动词/语序、合并或拆分从句、加强或收紧运镜与情绪描写均可；**第3行仍须与 LINE3_REQUIRED 完全一致**）。除第3行外，**禁止**与草稿逐字相同或仅标点差异；若 M 与秒数分配不变，子分镜正文也须重写措辞。',
+        structureRetention,
         'DIALOGUE_RETENTION（硬性，与 system 全能润色一致）: BASE_OMNI_CONTRACT 内 STORYBOARD FIELDS 的 DIALOGUE、NARRATION、VIDEO_PROMPT 及 CURRENT_OMNI_DRAFT 中一切对白/旁白/引号句，成稿各「分镜k」行须**逐条以「」或明确旁白写出**，保留笑点、数字、剧名、奖项名等关键信息；禁止用「两人对话」「念词带过」等概括替代具体台词。总秒数与各 Tk 不变前提下提高信息密度：台词与反应优先，少写无推进的纯氛围叠句。',
         'You are refining the CURRENT omni multi-beat prompt for a short drama vertical-video shot.',
         `FULL_EPISODE_SCRIPT（本集完整剧本，用于信息对齐与连戏；不得引入剧本未写的情节）:\n${scriptText || '(本集剧本正文为空，请仅依据下方 STORYBOARD FIELDS 与邻镜信息)'}`,
@@ -870,6 +891,7 @@ function routes(db, log) {
       let text = String(finalRaw).trim();
       text = normalizeUniversalSegmentShotDurations(text, durationLabel, durationSec);
       text = normalizeUniversalSegmentAtImageSpacing(text);
+      text = normalizeUniversalPromptLabels(text);
       const extInfo = extendUniversalDurationIfNeeded(db, log, sbId, text, durationSec);
       text = extInfo.text;
       const nowIso = new Date().toISOString();

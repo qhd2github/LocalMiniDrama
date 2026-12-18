@@ -6,8 +6,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const sharp = require('sharp');
 
 const { getFfmpegPath, getFfprobePath, hasLocalFfmpeg } = require('../src/utils/ffmpegPath');
+const tailFrameLinkService = require('../src/services/tailFrameLinkService');
 
 /**
  * 回归：旧实现用 `-sseof -1`（末尾前 1 秒那帧）→ 5 秒视频拿到 4 秒的画面。
@@ -45,4 +47,41 @@ test('尾帧提取取的是末尾帧（不是末尾前 1 秒）', { skip: !hasLo
   const oldSeek = frameAt(Math.max(0, dur - 1));   // 旧逻辑：末尾前 1 秒
   const newSeek = frameAt(Math.max(0, dur - 0.05)); // 新逻辑：末尾
   assert.ok(newSeek < oldSeek, `末尾帧应更暗：old=${oldSeek} new=${newSeek}`);
+});
+
+test('尾帧参考图左右黑边会被裁掉（不再把黑边传给下一镜）', async () => {
+  const dir = fs.mkdtempSync(path.join(__dirname, '..', 'data', 'tmp-tail-bars-'));
+  const img = path.join(dir, 'bars.jpg');
+  try {
+    const content = await sharp({
+      create: { width: 180, height: 120, channels: 3, background: { r: 100, g: 150, b: 200 } },
+    }).jpeg().toBuffer();
+    await sharp({
+      create: { width: 200, height: 120, channels: 3, background: { r: 0, g: 0, b: 0 } },
+    })
+      .composite([{ input: content, left: 10, top: 0 }])
+      .jpeg()
+      .toFile(img);
+
+    const cropped = await tailFrameLinkService.cropBlackBarsFromImage(img);
+    assert.ok(cropped, 'should detect bars');
+    assert.ok(cropped.left >= 9 && cropped.right >= 9, `left=${cropped.left} right=${cropped.right}`);
+
+    // 裁完并 cover 回 200x120：边缘几列应恢复为画面内容（JPEG 边界 1px 会有过渡）
+    const { data, info } = await sharp(img).greyscale().raw().toBuffer({ resolveWithObject: true });
+    let leftSum = 0;
+    let rightSum = 0;
+    let n = 0;
+    for (let y = 0; y < info.height; y += 1) {
+      for (let x = 1; x <= 3; x += 1) {
+        leftSum += data[y * info.width + x];
+        rightSum += data[y * info.width + (info.width - 1 - x)];
+        n += 1;
+      }
+    }
+    assert.ok(leftSum / n > 20, 'left border should contain image pixels');
+    assert.ok(rightSum / n > 20, 'right border should contain image pixels');
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+  }
 });

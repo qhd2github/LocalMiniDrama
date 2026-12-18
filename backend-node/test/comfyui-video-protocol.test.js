@@ -1,6 +1,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
+const sharp = require('sharp');
 const videoClient = require('../src/services/videoClient');
 const videoService = require('../src/services/videoService');
 
@@ -104,6 +105,59 @@ describe('videoClient ComfyUI 协议', () => {
     assert.equal(capped.height, 400);
   });
 
+  it('H3 参考图上传前按目标长边缩小并转 JPEG（不改原图）', async () => {
+    const src = await sharp({
+      create: { width: 600, height: 1000, channels: 3, background: { r: 120, g: 130, b: 140 } },
+    }).png().toBuffer();
+    const out = await videoClient.prepareComfyReferenceImageUpload(src, {
+      ext: '.png',
+      mimeType: 'image/png',
+      maxLongSide: 500,
+    });
+    assert.equal(out.changed, true);
+    assert.equal(out.ext, '.jpg');
+    assert.equal(out.mimeType, 'image/jpeg');
+    assert.notEqual(out.buffer, src);
+    const meta = await sharp(out.buffer).metadata();
+    assert.equal(meta.format, 'jpeg');
+    assert.equal(meta.width, 300);
+    assert.equal(meta.height, 500);
+    assert.ok(out.buffer.length < src.length);
+  });
+
+  it('H3 参考图不需要缩小/重编码时原样返回', async () => {
+    const src = await sharp({
+      create: { width: 40, height: 60, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    }).png().toBuffer();
+    const out = await videoClient.prepareComfyReferenceImageUpload(src, {
+      ext: '.png',
+      mimeType: 'image/png',
+      maxLongSide: 1280,
+    });
+    assert.equal(out.changed, false);
+    assert.equal(out.buffer, src);
+    assert.equal(out.ext, '.png');
+    assert.equal(out.mimeType, 'image/png');
+  });
+
+  it('带透明通道的 H3 参考图缩小后仍保留 PNG/alpha', async () => {
+    const src = await sharp({
+      create: { width: 600, height: 1000, channels: 4, background: { r: 120, g: 130, b: 140, alpha: 0.5 } },
+    }).png().toBuffer();
+    const out = await videoClient.prepareComfyReferenceImageUpload(src, {
+      ext: '.png',
+      mimeType: 'image/png',
+      maxLongSide: 500,
+    });
+    assert.equal(out.changed, true);
+    assert.equal(out.ext, '.png');
+    assert.equal(out.mimeType, 'image/png');
+    const meta = await sharp(out.buffer).metadata();
+    assert.equal(meta.format, 'png');
+    assert.equal(meta.hasAlpha, true);
+    assert.equal(meta.height, 500);
+  });
+
   it('提交视频任务：上传首帧/尾帧并注入 prompt/尺寸/seed', async () => {
     const db = createDb();
     const fetchImpl = makeFetch();
@@ -164,6 +218,21 @@ describe('videoClient ComfyUI 协议', () => {
     assert.deepEqual(videoService.resolutionTargetPixels('21:9', '1080p'), { w: 2520, h: 1080 });
     // 未选档位时回退到画幅高像素表
     assert.deepEqual(videoService.resolutionTargetPixels('16:9', null), { w: 2560, h: 1440 });
+  });
+
+  it('画幅归一化：轻微偏差裁切填满不产生黑边，偏差过大才加黑边', () => {
+    // H3 按 32 对齐常输出 1280x736 / 1280x752，与 16:9 的目标只差 2%~4% → 裁切填满
+    for (const [sw, sh] of [[1280, 736], [1280, 752], [1228, 720]]) {
+      const out = videoService.buildNormalizeVideoFilter(sw, sh, 1280, 720);
+      assert.equal(out.mode, 'crop', `${sw}x${sh} should crop-fill`);
+      assert.match(out.vf, /force_original_aspect_ratio=increase/);
+      assert.match(out.vf, /,crop=1280:720/);
+      assert.doesNotMatch(out.vf, /\bpad=/);
+    }
+    // 完全不同的画幅（如 9:16 素材用在 16:9 项目里）→ 保留黑边，避免裁掉主体
+    const far = videoService.buildNormalizeVideoFilter(720, 1280, 1280, 720);
+    assert.equal(far.mode, 'pad');
+    assert.match(far.vf, /\bpad=1280:720:/);
   });
 
   it('H3 megapixels 随分辨率档位变化', () => {

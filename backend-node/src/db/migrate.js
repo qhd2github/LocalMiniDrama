@@ -162,6 +162,9 @@ function ensureAllColumns(database) {
     { name: 'error_msg',         type: 'TEXT' },
     { name: 'segment_index',     type: 'INTEGER DEFAULT 0' },  // 剧情段落索引（0-based）
     { name: 'segment_title',     type: 'TEXT' },               // 剧情段落名称
+    { name: 'episode_scene_id',  type: 'INTEGER' },            // 叙事场次（episode_scenes.id）
+    { name: 'shot_group_index',  type: 'INTEGER' },            // 场次内镜组索引（生成批次，不重置连戏）
+    { name: 'shot_group_title',  type: 'TEXT' },               // 场次内镜组名称
     { name: 'angle_h',           type: 'TEXT' },               // 水平方向（front/left/back/right...）
     { name: 'angle_v',           type: 'TEXT' },               // 俯仰角度（worm/low/eye_level/high）
     { name: 'angle_s',           type: 'TEXT' },               // 景别（close_up/medium/wide）
@@ -172,7 +175,8 @@ function ensureAllColumns(database) {
     { name: 'audio_local_path',      type: 'TEXT' },               // 对白 TTS 本地路径
     { name: 'narration_audio_local_path', type: 'TEXT' },         // 解说旁白 TTS 本地路径
     { name: 'creation_mode',     type: 'TEXT DEFAULT \'classic\'' }, // classic | universal
-    { name: 'link_tail_prev',    type: 'INTEGER DEFAULT 0' }, // 本镜首帧是否自动接上一镜视频末帧（尾帧衔接开关，按分镜）
+    { name: 'link_tail_prev',    type: 'INTEGER DEFAULT 1' }, // 是否参考上一分镜画面（布局参考；新建默认开启，已有分镜保留原值）
+    { name: 'allow_multi_beat',  type: 'INTEGER DEFAULT 0' }, // 每镜是否允许拆成多个子分镜（默认单拍）
     { name: 'universal_segment_text', type: 'TEXT' },              // 全能模式片段描述（@ 引用等）
     { name: 'universal_slot_snapshot', type: 'TEXT' },             // JSON: 生成全能文案时的参考图槽位快照（校验 @图片N 绑定是否过期）
     { name: 'h3_prompt_override',   type: 'TEXT' },                // 手工覆盖的最终 H3 提示词（优先级高于自动转换）
@@ -538,6 +542,35 @@ function ensureAllColumns(database) {
       deleted_at   TEXT
     )`);
     database.exec('CREATE INDEX IF NOT EXISTS idx_character_looks_char ON character_looks (character_id, episode_id)');
+  } catch (_) {}
+
+  // --- episode_scenes（叙事场次：地点 + 时间 + 连续动作；与 scenes 地点参考图分开） ---
+  try {
+    database.exec(`CREATE TABLE IF NOT EXISTS episode_scenes (
+      id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+      episode_id           INTEGER NOT NULL,
+      scene_no             INTEGER NOT NULL DEFAULT 1,
+      title                TEXT,
+      location             TEXT,
+      time                 TEXT,
+      characters           TEXT,
+      character_ids        TEXT,
+      props                TEXT,
+      prop_ids             TEXT,
+      summary              TEXT,
+      source_scene_numbers TEXT,
+      source_start_line    INTEGER,
+      source_end_line      INTEGER,
+      visual_scene_ids     TEXT,
+      start_state          TEXT,
+      end_state            TEXT,
+      plan_json            TEXT,
+      status               TEXT DEFAULT 'parsed',
+      created_at           TEXT NOT NULL DEFAULT '',
+      updated_at           TEXT NOT NULL DEFAULT '',
+      deleted_at           TEXT
+    )`);
+    database.exec('CREATE INDEX IF NOT EXISTS idx_episode_scenes_episode ON episode_scenes(episode_id)');
   } catch (_) {}
 
   // --- comfy_workflows（ComfyUI 工作流模板 + 健康状态） ---

@@ -4,6 +4,8 @@ const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
 const sceneService = require('./sceneService');
 const { safeParseAIJSON, extractFirstArray } = require('../utils/safeJson');
+const { detectStoryEra, getStoryEraGuidance } = require('../utils/storyEra');
+const { dedupeScenesByLocation } = require('../utils/sceneDedupe');
 
 function normalizeLanguage(language) {
   const lang = (language || '').toString().trim().toLowerCase();
@@ -35,9 +37,10 @@ async function translatePromptToChinese(db, log, model, prompt) {
   return (text || '').toString().trim();
 }
 
-async function extractBackgroundsFromScript(db, cfg, log, scriptContent, dramaId, model, style) {
+async function extractBackgroundsFromScript(db, cfg, log, scriptContent, dramaId, model, style, eraHint) {
   if (!scriptContent || !scriptContent.trim()) return [];
-  const systemPrompt = promptI18n.getSceneExtractionPrompt(cfg, style);
+  const basePrompt = promptI18n.getSceneExtractionPrompt(cfg, style);
+  const systemPrompt = [basePrompt, (eraHint || '').toString().trim()].filter(Boolean).join('\n\n');
   const prompt = (promptI18n.getLanguage(cfg) === 'en' ? '[Script Content]\n' : '【剧本内容】\n') + scriptContent;
   console.log('systemPrompt', systemPrompt);
   console.log('prompt', prompt);
@@ -102,6 +105,17 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
     effectiveLanguage = 'zh';
   }
   const cfgForPrompt = withLanguage(effectiveCfg, effectiveLanguage);
+  let dramaMeta = {};
+  try {
+    const row = db.prepare('SELECT metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(episode.drama_id);
+    if (row?.metadata) dramaMeta = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
+  } catch (_) {}
+  const storyEra = detectStoryEra(scriptContent, {
+    storyStyle: dramaMeta.story_style,
+    metadata: dramaMeta,
+  });
+  const eraHint = getStoryEraGuidance(storyEra, effectiveLanguage === 'en' ? 'en' : 'zh');
+  log.info('[提取场景] 故事时代识别', { story_era: storyEra, has_guidance: !!eraHint });
   let backgroundsInfo;
   try {
     backgroundsInfo = await extractBackgroundsFromScript(
@@ -111,7 +125,8 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
       String(scriptContent),
       episode.drama_id,
       model,
-      style  // 作为 prompt 追加（extractBackgroundsFromScript 内部会用到）
+      style,  // 作为 prompt 追加（extractBackgroundsFromScript 内部会用到）
+      eraHint
     );
   } catch (err) {
     log.error('Background extraction AI failed', { error: err.message, task_id: taskID });
@@ -134,6 +149,15 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
       })
     );
     backgroundsInfo = translated;
+  }
+  const beforeDedupe = (backgroundsInfo || []).length;
+  backgroundsInfo = dedupeScenesByLocation(backgroundsInfo || []);
+  if (backgroundsInfo.length !== beforeDedupe) {
+    log.info('[提取场景] 同一地点已合并（不按相对时间/道具状态拆分）', {
+      before: beforeDedupe,
+      after: backgroundsInfo.length,
+      episode_id: episodeId,
+    });
   }
   sceneService.deleteScenesByEpisodeId(db, log, episodeId);
   const scenes = [];

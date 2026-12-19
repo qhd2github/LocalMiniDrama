@@ -6,6 +6,12 @@
  * 若修改前端选项，请同步更新本文件。
  */
 const PRESETS = [
+  ['live_action_cinematic',
+    '电影实拍质感，照片级写实电影摄影风格，真实自然的光影与材质细节，电影级明暗层次，柔和高光与丰富暗部，浅景深，35mm/50mm电影镜头，细腻胶片颗粒，低饱和克制的电影调色，真实镜头光学质感，自然运动模糊，高清影视级画质',
+    'cinematic live-action film look, photorealistic cinematic photography, natural realistic lighting and material detail, rich cinematic tonal range with soft highlights and deep shadow detail, shallow depth of field, 35mm and 50mm cinema lenses, fine film grain, restrained low-saturation cinematic color grade, authentic lens optics, natural motion blur, high-definition cinema image quality'],
+  ['3d_cartoon_film',
+    '院线级3D卡通动画电影质感，高级风格化3D CGI动画渲染，圆润鲜明的造型语言，细腻PBR材质与柔和次表面散射，电影级全局光照、柔和轮廓光与通透体积光，明快而和谐的高级配色，富有想象力的精致细节，电影镜头构图与浅景深，流畅的动画电影画面',
+    'theatrical 3D cartoon animated feature film look, high-end stylized 3D CGI animation rendering, appealing rounded forms, refined PBR materials and soft subsurface scattering, cinematic global illumination, soft rim light, luminous volumetric atmosphere, vibrant harmonious color palette, richly detailed imaginative design, cinematic lens composition and shallow depth of field, polished animated movie frame'],
   ['realistic', '超写实摄影风格，精准自然光照，真实皮肤纹理，锐利对焦', 'photorealistic, sharp focus, natural lighting, real skin texture, film grain'],
   ['cinematic', '电影级大片画面，变形镜头压缩感，胶片颗粒质感，伦勃朗式戏剧性布光，浅景深虚化背景，专业调色风格，史诗级构图，35mm胶片美学，宽画幅银幕比例', 'cinematic movie still, anamorphic lens, film grain, dramatic rembrandt lighting, shallow depth of field, color graded, epic composition, professional cinematography, 35mm film, widescreen'],
   ['documentary', '纪录片摄影风格，自然可用光源，抓拍式真实瞬间，手持摄影机晃动感，新闻摄影美学，粗粝真实质感，颗粒感胶片，非摆拍自然状态', 'documentary photography style, natural available light, candid authentic moment, handheld camera look, photojournalism, raw gritty realism, grain texture, unposed'],
@@ -50,6 +56,37 @@ const PRESETS = [
 const byValue = new Map(PRESETS.map(([value, zh, en]) => [value, { zh, en }]));
 
 /**
+ * 第一版两个主风格的自动默认词。旧版把「真实人物面部 / human faces / 眼睛皮肤」写进画风，
+ * 导致道具和空景也被生成人物。仅当项目保存的文案与旧默认完全一致时才升级，保留用户自定义编辑。
+ */
+const LEGACY_AUTO_STYLE_PROMPTS = {
+  live_action_cinematic: {
+    zh: '真人电影感网剧，真人实拍，现实主义的电影表演，自然真实的人物面部、皮肤纹理、发丝与衣料细节，克制细腻的面部微表情，真实可信的场景与服化道，有叙事动机的自然光与实用光源，电影级明暗层次与柔和高光，浅景深，35mm/50mm电影镜头，细腻胶片颗粒，低饱和高级电影调色，真实镜头光学质感，自然运动模糊，高清影视级画质',
+    en: 'live-action cinematic web series, photorealistic live-action footage, grounded realistic film performances, real human faces with natural skin texture and subtle micro-expressions, detailed hair and authentic fabric, believable production design, motivated natural and practical lighting, rich cinematic tonal range with soft highlights and deep shadow detail, shallow depth of field, 35mm and 50mm cinema lenses, fine film grain, restrained low-saturation cinematic color grade, authentic lens optics, natural motion blur, high-definition cinema image quality',
+  },
+  '3d_cartoon_film': {
+    zh: '院线级3D卡通动画电影，风格化非写实3D卡通角色，圆润可爱的角色比例与夸张生动的大眼睛表情，柔和次表面散射的卡通皮肤，成束塑形的毛发、精致布料与道具，细腻PBR材质，电影级全局光照、柔和轮廓光与通透体积光，明快而和谐的高级配色，富有想象力的精致场景细节，高级3D动画渲染质感，电影镜头构图与浅景深，流畅的动画电影画面',
+    en: 'theatrical 3D cartoon animated feature film, stylized non-photorealistic 3D cartoon characters, appealing rounded proportions, expressive oversized eyes and lively expressions, soft subsurface-scattered cartoon skin, sculpted hair clumps, detailed stylized fabrics and props, refined PBR materials, cinematic global illumination, soft rim light, luminous volumetric atmosphere, vibrant harmonious color palette, richly detailed imaginative environment, high-end 3D animation rendering, cinematic lens composition and shallow depth of field, polished animated movie frame',
+  },
+};
+
+/**
+ * 如项目仍保存着第一版自动默认词，则返回修正后的中英文画风；用户改过的不动。
+ * 主要是给 mergeCfgStyleWithDrama 等后端生成入口做无感升级，避免旧 metadata 继续污染提示词。
+ */
+function upgradeLegacyAutoStylePrompts(styleValue, zhInput, enInput) {
+  let zh = (zhInput != null ? String(zhInput) : '').trim();
+  let en = (enInput != null ? String(enInput) : '').trim();
+  const key = (styleValue != null ? String(styleValue) : '').trim();
+  const legacy = LEGACY_AUTO_STYLE_PROMPTS[key];
+  const preset = byValue.get(key);
+  if (!legacy || !preset) return { zh, en };
+  if (zh === legacy.zh) zh = preset.zh;
+  if (en === legacy.en) en = preset.en;
+  return { zh, en };
+}
+
+/**
  * @param {string} legacy dramas.style 或任意待解析串
  * @returns {{ zh: string, en: string } | null} 仅当完全匹配预设 value 时返回
  */
@@ -61,5 +98,6 @@ function resolveStylePreset(legacy) {
 
 module.exports = {
   resolveStylePreset,
+  upgradeLegacyAutoStylePrompts,
   PRESET_VALUES: [...byValue.keys()],
 };

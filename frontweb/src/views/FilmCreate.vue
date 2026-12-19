@@ -394,7 +394,7 @@
             v-model="generationStyle"
             v-model:custom-prompt="customStylePrompt"
             :options="generationStyleOptions"
-            @change="() => saveProjectSettings(true)"
+            @change="onStyleChanged"
           />
           <el-tooltip
             placement="top"
@@ -423,6 +423,15 @@
             <el-button v-else type="success" @click="onPipelineResume">▶ 继续</el-button>
           </template>
         </div>
+        <StylePresetEditor
+          v-if="generationStyle"
+          v-model:prompt-zh="stylePromptZh"
+          v-model:prompt-en="stylePromptEn"
+          :style-value="generationStyle"
+          :selected-models="styleSelectedModels"
+          @save="saveProjectSettings(true)"
+          @reapply="onReapplyRecommendedModels"
+        />
         <div v-if="pipelineRunning || pipelineErrorLog.length > 0" class="pipeline-status">
           <div v-if="pipelineCurrentStep" class="pipeline-current-step">
             <span v-if="pipelineStepIndex > 0" class="pipeline-step-badge">{{ pipelineStepIndex }}/{{ pipelineStepTotal }}</span>
@@ -3077,6 +3086,8 @@ import {
   loadGenerationModelOptions,
   loadGenerationModelSelection,
   bindGenerationModelPersistence,
+  applyRecommendedModelsForStyle,
+  ensureRecommendedModelsForStyle,
   resolveSelectedModel,
   characterImageResolution,
   sceneImageResolution,
@@ -3097,12 +3108,16 @@ import {
 } from '@/composables/filmCreate/useGenerationModel'
 import { exportStoryboardSheet } from '@/utils/exportStoryboardSheet'
 import StylePickerButton from '@/components/StylePickerButton.vue'
+import StylePresetEditor from '@/components/StylePresetEditor.vue'
 import AIConfigContent from '@/components/AIConfigContent.vue'
 import UniversalSegmentOmniAtEditor from '@/components/UniversalSegmentOmniAtEditor.vue'
 import {
   generationStyleOptions,
   getStylePromptEn,
   getStylePromptZh,
+  getStyleLabel,
+  getStyleDefaultPrompts,
+  resolveStylePromptsFromDrama,
   stylePromptMetadataForSave,
   backfillDramaStylePromptMetadataIfNeeded,
   CUSTOM_STYLE_VALUE,
@@ -3183,6 +3198,9 @@ const isStoryGenRunning = computed(() => {
 })
 const generationStyle = ref('')
 const customStylePrompt = ref('')
+/** 当前项目可直接编辑的中英文风格提示词（初始值来自预设或项目 metadata） */
+const stylePromptZh = ref('')
+const stylePromptEn = ref('')
 const projectAspectRatio = ref('16:9')
 const videoClipDuration = ref(5)
 
@@ -3214,6 +3232,11 @@ function _findStyleOption(val) {
 function getSelectedStylePrompt() {
   const val = (generationStyle.value || '').toString().trim()
   if (!val) return undefined
+  // 风格设置里用户直接改过的英文/中文提示词优先于预设默认值
+  const editedEn = (stylePromptEn.value || '').toString().trim()
+  if (editedEn) return editedEn
+  const editedZh = (stylePromptZh.value || '').toString().trim()
+  if (editedZh) return editedZh
   if (val === CUSTOM_STYLE_VALUE) {
     const text = (customStylePrompt.value || '').toString().trim()
     return text || undefined
@@ -3227,6 +3250,10 @@ function getSelectedStylePrompt() {
 function getSelectedStylePromptZh() {
   const val = (generationStyle.value || '').toString().trim()
   if (!val) return undefined
+  const editedZh = (stylePromptZh.value || '').toString().trim()
+  if (editedZh) return editedZh
+  const editedEn = (stylePromptEn.value || '').toString().trim()
+  if (editedEn) return editedEn
   if (val === CUSTOM_STYLE_VALUE) {
     const text = (customStylePrompt.value || '').toString().trim()
     return text || undefined
@@ -3237,7 +3264,39 @@ function getSelectedStylePromptZh() {
 }
 
 function projectStylePromptMetadata() {
-  return stylePromptMetadataForSave(generationStyle.value, customStylePrompt.value)
+  return stylePromptMetadataForSave(generationStyle.value, customStylePrompt.value, {
+    style_prompt_zh: stylePromptZh.value,
+    style_prompt_en: stylePromptEn.value,
+  })
+}
+
+/** 供「风格设置」面板展示当前五个区域实际选中的模型 */
+const styleSelectedModels = computed(() => ({
+  character: characterImageModel.value,
+  scene: sceneImageModel.value,
+  prop: propImageModel.value,
+  storyboardImage: storyboardImageModel.value,
+  storyboardVideo: storyboardVideoModel.value,
+}))
+
+/** 选择主风格：载入对应可编辑提示词，保存项目，并把各区域的模型自动换成推荐工作流 */
+function onStyleChanged(val) {
+  const defaults = getStyleDefaultPrompts(val)
+  stylePromptZh.value = defaults.zh
+  stylePromptEn.value = defaults.en
+  if (val !== CUSTOM_STYLE_VALUE) customStylePrompt.value = ''
+  saveProjectSettings(true)
+  const applied = applyRecommendedModelsForStyle(val, dramaId.value)
+  if (applied.length) {
+    ElMessage.success(`已自动选择「${getStyleLabel(val)}」的推荐工作流与模型`)
+  }
+}
+
+function onReapplyRecommendedModels() {
+  if (!generationStyle.value) return
+  const applied = applyRecommendedModelsForStyle(generationStyle.value, dramaId.value)
+  if (applied.length) ElMessage.success('已重新应用推荐工作流与模型')
+  else ElMessage.warning('当前风格没有可用的推荐模型，请检查模型下拉或远程工作流健康状态')
 }
 
 const scriptContent = computed({
@@ -3258,6 +3317,17 @@ const dramaId = computed(() => store.dramaId)
 const characters = computed(() => store.characters)
 const scenes = computed(() => store.scenes)
 const props = computed(() => store.props)
+
+// 项目首次打开或外部改了风格后，补上推荐模型；已应用后用户手动换的模型不会被刷新覆盖。
+watch(
+  [dramaId, generationStyle, () => imageModelOptions.value.length, () => videoModelOptions.value.length],
+  ([id, style]) => {
+    if (!id || !style) return
+    if (!imageModelOptions.value.length || !videoModelOptions.value.length) return
+    ensureRecommendedModelsForStyle(style, id)
+  },
+  { flush: 'post' }
+)
 /** 按幕（segment_index）分组，用于「删除分镜」下拉 */
 const storyboardSegments = computed(() => {
   const map = new Map()
@@ -5245,12 +5315,12 @@ async function loadDrama() {
     storyInput.value = (d.description || '').toString().trim()
     storyStyle.value = (d.metadata && d.metadata.story_style) ? d.metadata.story_style : ''
     storyType.value = d.genre || ''
-    generationStyle.value = d.style || ''
-    if ((d.style || '') === CUSTOM_STYLE_VALUE) {
-      customStylePrompt.value = (d.metadata?.style_prompt_zh || d.metadata?.style_prompt_en || '').toString()
-    } else {
-      customStylePrompt.value = ''
-    }
+    const loadedStyle = d.style || ''
+    generationStyle.value = loadedStyle
+    const stylePrompts = resolveStylePromptsFromDrama(loadedStyle, d.metadata)
+    stylePromptZh.value = stylePrompts.zh
+    stylePromptEn.value = stylePrompts.en
+    customStylePrompt.value = loadedStyle === CUSTOM_STYLE_VALUE ? stylePrompts.zh : ''
     projectAspectRatio.value = (d.metadata && d.metadata.aspect_ratio) ? d.metadata.aspect_ratio : '16:9'
     videoClipDuration.value = (d.metadata && d.metadata.video_clip_duration) ? Number(d.metadata.video_clip_duration) : 5
     storyboardIncludeNarration.value = !!(d.metadata && d.metadata.storyboard_include_narration)
@@ -5868,6 +5938,8 @@ async function onGenerateStory() {
     scriptTitle: scriptTitle.value,
     generationStyle: generationStyle.value,
     customStylePrompt: customStylePrompt.value,
+    stylePromptZh: stylePromptZh.value,
+    stylePromptEn: stylePromptEn.value,
     projectAspectRatio: projectAspectRatio.value,
     store,
     router,
@@ -9365,6 +9437,8 @@ function applyRouteToStore() {
     scriptStoryboardStyle.value = ''
     generationStyle.value = ''
     customStylePrompt.value = ''
+    stylePromptZh.value = ''
+    stylePromptEn.value = ''
   }
 }
 

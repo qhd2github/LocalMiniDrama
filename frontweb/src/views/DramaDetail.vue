@@ -44,7 +44,7 @@
                   v-model:custom-prompt="infoForm.customStylePrompt"
                   :options="generationStyleOptions"
                   placeholder="选择全剧统一风格"
-                  @change="saveInfo"
+                  @change="onStyleChanged"
                 />
               </el-form-item>
             </el-col>
@@ -67,6 +67,15 @@
             </el-col>
           </el-row>
         </el-form>
+        <StylePresetEditor
+          v-if="infoForm.style"
+          v-model:prompt-zh="infoForm.stylePromptZh"
+          v-model:prompt-en="infoForm.stylePromptEn"
+          :style-value="infoForm.style"
+          :selected-models="styleSelectedModels"
+          @save="saveInfo"
+          @reapply="onReapplyStyleModels"
+        />
       </section>
 
       <!-- 分集列表 -->
@@ -530,6 +539,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, VideoPlay, Plus, Delete, Sunny, Moon, PictureFilled, Grid } from '@element-plus/icons-vue'
 import EpisodeBatchImportDialog from '@/components/EpisodeBatchImportDialog.vue'
 import StylePickerButton from '@/components/StylePickerButton.vue'
+import StylePresetEditor from '@/components/StylePresetEditor.vue'
 import { useTheme } from '@/composables/useTheme'
 import { useAgentContext } from '@/stores/agentContext'
 import { dramaAPI } from '@/api/drama'
@@ -546,8 +556,23 @@ import {
   generationStyleOptions,
   stylePromptMetadataForSave,
   backfillDramaStylePromptMetadataIfNeeded,
+  getStyleLabel,
+  getStyleDefaultPrompts,
+  resolveStylePromptsFromDrama,
+  getStyleRecommendedWorkflows,
   CUSTOM_STYLE_VALUE,
 } from '@/constants/styleOptions'
+import {
+  characterImageModel,
+  sceneImageModel,
+  propImageModel,
+  storyboardImageModel,
+  storyboardVideoModel,
+  loadGenerationModelOptions,
+  loadGenerationModelSelection,
+  applyRecommendedModelsForStyle,
+  ensureRecommendedModelsForStyle,
+} from '@/composables/filmCreate/useGenerationModel'
 
 const route = useRoute()
 const { isDark, toggle: toggleTheme } = useTheme()
@@ -853,7 +878,24 @@ const nextEpisodeNumber = computed(() => (
     : 1
 ))
 
-const infoForm = reactive({ title: '', description: '', genre: '', style: '', customStylePrompt: '', aspect_ratio: '16:9' })
+const infoForm = reactive({
+  title: '',
+  description: '',
+  genre: '',
+  style: '',
+  customStylePrompt: '',
+  stylePromptZh: '',
+  stylePromptEn: '',
+  aspect_ratio: '16:9',
+})
+
+const styleSelectedModels = computed(() => ({
+  character: characterImageModel.value,
+  scene: sceneImageModel.value,
+  prop: propImageModel.value,
+  storyboardImage: storyboardImageModel.value,
+  storyboardVideo: storyboardVideoModel.value,
+}))
 
 function assetImageUrl(item) {
   if (!item) return ''
@@ -879,11 +921,10 @@ async function loadDrama() {
     infoForm.description = d.description || ''
     infoForm.genre = d.genre || ''
     infoForm.style = d.style || ''
-    if (infoForm.style === CUSTOM_STYLE_VALUE) {
-      infoForm.customStylePrompt = (d.metadata?.style_prompt_zh || d.metadata?.style_prompt_en || '').toString()
-    } else {
-      infoForm.customStylePrompt = ''
-    }
+    const stylePrompts = resolveStylePromptsFromDrama(infoForm.style, d.metadata)
+    infoForm.stylePromptZh = stylePrompts.zh
+    infoForm.stylePromptEn = stylePrompts.en
+    infoForm.customStylePrompt = infoForm.style === CUSTOM_STYLE_VALUE ? stylePrompts.zh : ''
     infoForm.aspect_ratio = d.metadata?.aspect_ratio || '16:9'
   } catch (e) {
     ElMessage.error(e.message || '加载失败')
@@ -894,7 +935,7 @@ async function loadDrama() {
 
 let infoSaveTimer = null
 function saveInfo() {
-  if (infoForm.style === CUSTOM_STYLE_VALUE && !(infoForm.customStylePrompt || '').trim()) {
+  if (infoForm.style === CUSTOM_STYLE_VALUE && !(infoForm.stylePromptZh || infoForm.customStylePrompt || '').trim()) {
     ElMessage.warning('请填写画风描述')
     return
   }
@@ -906,7 +947,10 @@ function saveInfo() {
         genre: infoForm.genre || undefined,
         style: infoForm.style || undefined,
         metadata: {
-          ...stylePromptMetadataForSave(infoForm.style, infoForm.customStylePrompt),
+          ...stylePromptMetadataForSave(infoForm.style, infoForm.customStylePrompt, {
+            style_prompt_zh: infoForm.stylePromptZh,
+            style_prompt_en: infoForm.stylePromptEn,
+          }),
           aspect_ratio: infoForm.aspect_ratio || '16:9',
         },
       })
@@ -914,6 +958,29 @@ function saveInfo() {
       console.error('saveInfo failed', e)
     }
   }, 600)
+}
+
+/** 选择主风格后：换成该风格的可编辑默认提示词，保存项目，并自动应用推荐工作流/模型 */
+async function onStyleChanged() {
+  const defaults = getStyleDefaultPrompts(infoForm.style)
+  infoForm.stylePromptZh = defaults.zh
+  infoForm.stylePromptEn = defaults.en
+  if (infoForm.style !== CUSTOM_STYLE_VALUE) infoForm.customStylePrompt = ''
+  saveInfo()
+  if (!getStyleRecommendedWorkflows(infoForm.style)) return
+  await loadGenerationModelOptions()
+  const applied = applyRecommendedModelsForStyle(infoForm.style, dramaId)
+  if (applied.length) {
+    ElMessage.success(`已自动选择「${getStyleLabel(infoForm.style)}」的推荐工作流与模型`)
+  }
+}
+
+async function onReapplyStyleModels() {
+  if (!infoForm.style || !getStyleRecommendedWorkflows(infoForm.style)) return
+  await loadGenerationModelOptions()
+  const applied = applyRecommendedModelsForStyle(infoForm.style, dramaId)
+  if (applied.length) ElMessage.success('已重新应用推荐工作流与模型')
+  else ElMessage.warning('当前风格没有可用的推荐模型，请检查模型配置或远程工作流健康状态')
 }
 
 function goCreate() {
@@ -1193,7 +1260,12 @@ function onAgentChanged(event) {
 
 onMounted(() => {
   window.addEventListener('lmd-agent-changed', onAgentChanged)
-  loadDrama()
+  loadDrama().then(async () => {
+    // 让详情页也能看到已自动应用的推荐模型；首次进入新风格项目时补应用一次
+    await loadGenerationModelOptions()
+    loadGenerationModelSelection(dramaId)
+    if (infoForm.style) ensureRecommendedModelsForStyle(infoForm.style, dramaId)
+  }).catch(() => {})
   loadCharList()
   if (route.query.importBatch) {
     setTimeout(() => {

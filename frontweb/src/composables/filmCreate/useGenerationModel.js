@@ -18,6 +18,7 @@ import {
   modelOptionLabel,
   unusableModelHint,
 } from '@/utils/modelHealth'
+import { getStyleRecommendedWorkflows } from '@/constants/styleOptions'
 
 export const characterImageModel = ref('')
 export const sceneImageModel = ref('')
@@ -56,6 +57,9 @@ export const storyboardImageModelOptions = ref([])
 
 /** ComfyUI 工作流健康状态：模型名 → ok/missing/invalid（用于下拉置灰与标注） */
 export const modelHealth = ref({})
+
+/** 上一次按风格预设自动应用推荐模型时对应的风格 value；用于保留用户随后手动改过的模型 */
+export const recommendedModelStyle = ref('')
 
 /** 从 AI 配置列表里摊平出可选模型（默认配置的模型排前） */
 export function modelOptionsFromConfigs(configs) {
@@ -232,14 +236,19 @@ function storageKey(dramaId) {
   return `lmd:genModel:${dramaId || 0}`
 }
 
+function readSavedSelection(dramaId) {
+  try {
+    return JSON.parse(localStorage.getItem(storageKey(dramaId)) || '{}') || {}
+  } catch (_) {
+    return {}
+  }
+}
+
 /** 读取当前项目的模型选择（需在 loadGenerationModelOptions 之后调用） */
 export function loadGenerationModelSelection(dramaId) {
   let saved = {}
-  try {
-    saved = JSON.parse(localStorage.getItem(storageKey(dramaId)) || '{}') || {}
-  } catch (_) {
-    saved = {}
-  }
+  saved = readSavedSelection(dramaId)
+  recommendedModelStyle.value = String(saved.recommendedStyle || '')
   for (const [key, r] of Object.entries(MODEL_FIELD_REFS())) {
     const v = saved[key]
     if (v === undefined || v === null || v === '') {
@@ -252,6 +261,59 @@ export function loadGenerationModelSelection(dramaId) {
   }
 }
 
+function modelOptionsForField(key) {
+  if (key === 'storyboardVideo') return videoModelOptions.value
+  if (key === 'storyboardImage') return storyboardImageModelOptions.value
+  return imageModelOptions.value
+}
+
+function persistGenerationModelSelection(dramaId) {
+  try {
+    const refs = MODEL_FIELD_REFS()
+    const out = {}
+    for (const [key, r] of Object.entries(refs)) out[key] = r.value
+    out.recommendedStyle = recommendedModelStyle.value
+    localStorage.setItem(storageKey(dramaId), JSON.stringify(out))
+  } catch (_) {}
+}
+
+/**
+ * 把某个风格的推荐工作流自动设为角色图、场景图、道具图、分镜图和视频模型。
+ * 只处理当前已启用的模型；返回实际选中的 [{ key, model }]。
+ */
+export function applyRecommendedModelsForStyle(styleValue, dramaId) {
+  const recommended = getStyleRecommendedWorkflows(styleValue)
+  if (!recommended) return []
+  const refs = MODEL_FIELD_REFS()
+  const applied = []
+  for (const key of ['character', 'scene', 'prop', 'storyboardImage', 'storyboardVideo']) {
+    const model = recommended[key]
+    const ref = refs[key]
+    if (!model || !ref) continue
+    const options = modelOptionsForField(key)
+    if (options.length && !options.includes(model)) continue
+    if (isModelUnhealthy(model)) continue
+    ref.value = model
+    applied.push({ key, model })
+  }
+  if (applied.length) {
+    recommendedModelStyle.value = String(styleValue || '')
+    persistGenerationModelSelection(dramaId)
+  }
+  return applied
+}
+
+/**
+ * 项目首次打开/切换风格后使用：仅当项目的风格推荐还没有应用过时才应用。
+ * 已应用后用户手动换的模型会保留，不会被刷新页面覆盖。
+ */
+export function ensureRecommendedModelsForStyle(styleValue, dramaId) {
+  if (!getStyleRecommendedWorkflows(styleValue)) return []
+  const saved = readSavedSelection(dramaId)
+  if (String(saved.recommendedStyle || '') === String(styleValue || '')) return []
+  return applyRecommendedModelsForStyle(styleValue, dramaId)
+}
+
 /** 绑定「按项目持久化 + dramaId 变化自动重载」 */
 export function bindGenerationModelPersistence(dramaIdRef) {
   const refs = MODEL_FIELD_REFS()
@@ -260,13 +322,9 @@ export function bindGenerationModelPersistence(dramaIdRef) {
     (id) => loadGenerationModelSelection(id)
   )
   watch(
-    Object.values(refs),
+    [...Object.values(refs), recommendedModelStyle],
     () => {
-      try {
-        const out = {}
-        for (const [key, r] of Object.entries(refs)) out[key] = r.value
-        localStorage.setItem(storageKey(dramaIdRef.value), JSON.stringify(out))
-      } catch (_) {}
+      persistGenerationModelSelection(dramaIdRef.value)
     }
   )
 }

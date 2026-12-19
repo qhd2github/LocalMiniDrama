@@ -1711,6 +1711,15 @@ async function callImageApi(db, log, opts) {
     }
   }
 
+  // SDXL/Juggernaut 的 CLIP 读不懂中文：道具、场景、分镜的纯中文内容提示词会退化成通用人像。
+  // 在真正调用任何图片提供商之前统一翻译成英文（中文友好模型会原样返回）。
+  try {
+    const promptLanguage = require('./promptLanguageService');
+    effectivePrompt = await promptLanguage.ensurePromptLanguageForModel(db, log, model, effectivePrompt);
+  } catch (err) {
+    log.warn('[图生] 提示词语言适配失败，继续使用原文', { error: err.message });
+  }
+
   log.info('[图生] callImageApi 路由', {
     image_gen_id,
     protocol,

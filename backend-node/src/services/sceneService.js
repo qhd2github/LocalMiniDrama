@@ -2,8 +2,9 @@
 const imageClient = require('./imageClient');
 const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
-const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
+const { mergeCfgStyleWithDrama, parseDramaMetadata } = require('../utils/dramaStyleMerge');
 const { aspectRatioToSize } = require('./imageService');
+const { detectStoryEra, getStoryEraGuidance } = require('../utils/storyEra');
 
 /** SDXL 系（juggernaut 等）的 CLIP 读不懂中文 → 中文场景描述会被当成噪音（实测出了森林而不是旧公寓客厅） */
 const SDXL_LIKE_MODEL = /(juggernaut|realvis|sdxl|pony|dreamshaper|epicrealism|majicmix|chilloutmix|jibmix|animagine)/i;
@@ -39,10 +40,12 @@ async function ensurePromptLanguageForModel(db, log, modelName, imagePrompt) {
       'text',
       'Translate the following image generation prompt into natural English. Keep style words, aspect ratios and layout instructions unchanged. Output ONLY the translated prompt, no explanation:\n\n' + p,
       '',
-      { temperature: 0.1, max_tokens: 1200 }
+      { temperature: 0.1, max_tokens: 4096 }
     );
     const out = String(translated || '').trim();
-    if (out && !hasChinese(out)) {
+    // 允许少量残留中文标签（如「画风」），否则整段英文描述会被浪费、退回中文让 SDXL 读不懂。
+    const residualChinese = (out.match(/[\u4e00-\u9fff]/g) || []).length;
+    if (out && (residualChinese === 0 || residualChinese / out.length <= 0.02)) {
       log.info('[场景图] 提示词已翻译为英文（当前模型读不懂中文）', { model: effective, len: out.length });
       return out;
     }
@@ -81,6 +84,34 @@ function applySceneStyleOverride(cfg, styleOverride) {
       default_style: o,
     },
   };
+}
+
+/** 保存的 polished 提示词是否仍是当前画风；用户换风格/改风格词后旧缓存必须作废 */
+function cachedScenePromptMatchesStyle(cachedPrompt, mergedCfg) {
+  const cached = String(cachedPrompt || '')
+  if (!cached) return false
+  const zh = String(mergedCfg?.style?.default_style_zh || '').trim()
+  const en = String(mergedCfg?.style?.default_style_en || mergedCfg?.style?.default_style || '').trim()
+  if (!zh && !en) return true
+  if (zh && !cached.includes(zh)) return false
+  if (en && en !== zh && !cached.includes(en)) return false
+  return true
+}
+
+/** 从场景所属集剧本判断故事时代，生成古代建筑/现代建筑的时代锁定提示（缺失时返回空串） */
+function getSceneEraHint(db, sceneRow, dramaFull) {
+  try {
+    const ep = db.prepare('SELECT script_content FROM episodes WHERE id = ? AND deleted_at IS NULL')
+      .get(Number(sceneRow?.episode_id))
+    const meta = parseDramaMetadata(dramaFull)
+    const era = detectStoryEra(ep?.script_content || '', {
+      storyStyle: meta.story_style,
+      metadata: meta,
+    })
+    return getStoryEraGuidance(era, 'zh')
+  } catch (_) {
+    return ''
+  }
 }
 function updateScene(db, log, sceneId, req) {
   const row = db.prepare('SELECT id FROM scenes WHERE id = ? AND deleted_at IS NULL').get(Number(sceneId));
@@ -290,13 +321,14 @@ function buildSceneSingleImagePrompt(description, styleEn, styleZh) {
  */
 async function generateScenePromptOnly(db, log, cfg, sceneId, modelName, style) {
   const sceneRow = db.prepare(
-    'SELECT id, drama_id, location, time, prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
+    'SELECT id, drama_id, episode_id, location, time, prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(sceneId));
   if (!sceneRow) return { ok: false, error: 'scene not found' };
 
   const dramaFull = db.prepare('SELECT id, style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(sceneRow.drama_id);
   let mergedCfg = mergeCfgStyleWithDrama(cfg, dramaFull || {});
   mergedCfg = applySceneStyleOverride(mergedCfg, style);
+  const eraHint = getSceneEraHint(db, sceneRow, dramaFull || {});
 
   const location = (sceneRow.location || '').trim();
   const time = (sceneRow.time || '').trim();
@@ -310,7 +342,7 @@ async function generateScenePromptOnly(db, log, cfg, sceneId, modelName, style) 
     rawPrompt ? `场景描述：${rawPrompt}` : '',
   ].filter(Boolean).join('\n') || location || '未知场景';
 
-  const systemPrompt = promptI18n.getScenePolishPrompt(fourViewCfg);
+  const systemPrompt = [promptI18n.getScenePolishPrompt(fourViewCfg), eraHint].filter(Boolean).join('\n\n');
   const userPrompt = `请根据以下场景信息，生成四格场景参考图的提示词：\n\n${sceneDesc}`;
 
   log.info('[场景提示词] Step1 开始生成四视图描述', { scene_id: sceneId, location, time });
@@ -332,7 +364,8 @@ async function generateScenePromptOnly(db, log, cfg, sceneId, modelName, style) 
 
   const styleEn = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
   const styleZh = (mergedCfg.style.default_style_zh || '').trim();
-  const polishedPrompt = buildSceneFourViewImagePrompt(fourViewDescription.trim(), styleEn, styleZh);
+  const polishedPrompt = [eraHint, buildSceneFourViewImagePrompt(fourViewDescription.trim(), styleEn, styleZh)]
+    .filter(Boolean).join('\n\n');
 
   db.prepare('UPDATE scenes SET polished_prompt = ?, updated_at = ? WHERE id = ?').run(
     polishedPrompt, new Date().toISOString(), Number(sceneId)
@@ -347,13 +380,14 @@ async function generateScenePromptOnly(db, log, cfg, sceneId, modelName, style) 
  */
 async function generateSceneSinglePromptOnly(db, log, cfg, sceneId, modelName, style) {
   const sceneRow = db.prepare(
-    'SELECT id, drama_id, location, time, prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
+    'SELECT id, drama_id, episode_id, location, time, prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(sceneId));
   if (!sceneRow) return { ok: false, error: 'scene not found' };
 
   const dramaFull = db.prepare('SELECT id, style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(sceneRow.drama_id);
   let mergedCfg = mergeCfgStyleWithDrama(cfg, dramaFull || {});
   mergedCfg = applySceneStyleOverride(mergedCfg, style);
+  const eraHint = getSceneEraHint(db, sceneRow, dramaFull || {});
 
   const location = (sceneRow.location || '').trim();
   const time = (sceneRow.time || '').trim();
@@ -365,7 +399,7 @@ async function generateSceneSinglePromptOnly(db, log, cfg, sceneId, modelName, s
     rawPrompt ? `场景描述：${rawPrompt}` : '',
   ].filter(Boolean).join('\n') || location || '未知场景';
 
-  const systemPrompt = promptI18n.getScenePolishPromptSingle(mergedCfg);
+  const systemPrompt = [promptI18n.getScenePolishPromptSingle(mergedCfg), eraHint].filter(Boolean).join('\n\n');
   const userPrompt = `请根据以下场景信息，生成单图场景参考图的提示词：\n\n${sceneDesc}`;
 
   log.info('[场景单图提示词] Step1 开始生成单图描述', { scene_id: sceneId, location, time });
@@ -387,7 +421,8 @@ async function generateSceneSinglePromptOnly(db, log, cfg, sceneId, modelName, s
 
   const styleEn = (mergedCfg.style.default_style_en || mergedCfg.style.default_style || '').trim();
   const styleZh = (mergedCfg.style.default_style_zh || '').trim();
-  const polishedPrompt = buildSceneSingleImagePrompt(singleViewDescription.trim(), styleEn, styleZh);
+  const polishedPrompt = [eraHint, buildSceneSingleImagePrompt(singleViewDescription.trim(), styleEn, styleZh)]
+    .filter(Boolean).join('\n\n');
 
   db.prepare('UPDATE scenes SET polished_prompt_single = ?, updated_at = ? WHERE id = ?').run(
     polishedPrompt, new Date().toISOString(), Number(sceneId)
@@ -404,7 +439,7 @@ async function generateSceneSinglePromptOnly(db, log, cfg, sceneId, modelName, s
  */
 async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, style, resolution) {
   const sceneRow = db.prepare(
-    'SELECT id, drama_id, location, time, prompt, polished_prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
+    'SELECT id, drama_id, episode_id, location, time, prompt, polished_prompt FROM scenes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(sceneId));
   if (!sceneRow) return { ok: false, error: 'scene not found' };
   const dramaFull = db.prepare('SELECT id, style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(sceneRow.drama_id);
@@ -412,12 +447,17 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
 
   let mergedCfg = mergeCfgStyleWithDrama(cfg, dramaFull);
   mergedCfg = applySceneStyleOverride(mergedCfg, style);
+  const eraHint = getSceneEraHint(db, sceneRow, dramaFull);
   let imagePrompt;
 
-  if (sceneRow.polished_prompt && String(sceneRow.polished_prompt).trim()) {
+  const cachedFourView = String(sceneRow.polished_prompt || '').trim()
+  if (cachedFourView && cachedScenePromptMatchesStyle(cachedFourView, mergedCfg)) {
     imagePrompt = String(sceneRow.polished_prompt).trim();
     log.info('[场景四视图] 使用已保存的 polished_prompt，跳过文字AI', { scene_id: sceneId });
   } else {
+    if (cachedFourView) {
+      log.info('[场景四视图] 画风已变化，重新生成缓存提示词', { scene_id: sceneId });
+    }
     const location = (sceneRow.location || '').toString().trim();
     const time = (sceneRow.time || '').toString().trim();
     const rawPrompt = (sceneRow.prompt || '').toString().trim();
@@ -428,7 +468,7 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
     ].filter(Boolean).join('\n');
     const inputText = sceneDesc || (location || '未知场景');
 
-    const systemPrompt = promptI18n.getScenePolishPrompt(mergedCfg);
+    const systemPrompt = [promptI18n.getScenePolishPrompt(mergedCfg), eraHint].filter(Boolean).join('\n\n');
     const userMsg = `请根据以下场景信息，生成四格场景参考图的提示词：\n\n${inputText}`;
 
     log.info('[场景四视图] Step1 开始生成提示词', { scene_id: sceneId, location, time });
@@ -459,6 +499,7 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
   }
 
   imagePrompt = upgradeLegacySceneLayout(imagePrompt);
+  if (eraHint && !imagePrompt.includes(eraHint)) imagePrompt = `${eraHint}\n\n${imagePrompt}`;
   imagePrompt = await ensurePromptLanguageForModel(db, log, modelName, imagePrompt);
 
   const imageGen = imageClient.createAndGenerateImage(db, log, {
@@ -483,7 +524,7 @@ async function generateSceneFourViewImage(db, log, cfg, sceneId, modelName, styl
  */
 async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style, resolution) {
   const sceneRow = db.prepare(
-    'SELECT id, drama_id, location, time, prompt, polished_prompt, polished_prompt_single FROM scenes WHERE id = ? AND deleted_at IS NULL'
+    'SELECT id, drama_id, episode_id, location, time, prompt, polished_prompt, polished_prompt_single FROM scenes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(sceneId));
   if (!sceneRow) return { ok: false, error: 'scene not found' };
   const dramaFull = db.prepare('SELECT id, style, metadata FROM dramas WHERE id = ? AND deleted_at IS NULL').get(sceneRow.drama_id);
@@ -491,14 +532,19 @@ async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style,
 
   let mergedCfg = mergeCfgStyleWithDrama(cfg, dramaFull);
   mergedCfg = applySceneStyleOverride(mergedCfg, style);
+  const eraHint = getSceneEraHint(db, sceneRow, dramaFull);
   let imagePrompt;
 
   // 注意：单图模式只检查 polished_prompt_single，即使 polished_prompt（四宫格）有值也不复用
   // 这样可以兼容老数据（老数据 polished_prompt 是四宫格内容，不能用于单图）
-  if (sceneRow.polished_prompt_single && String(sceneRow.polished_prompt_single).trim()) {
+  const cachedSingle = String(sceneRow.polished_prompt_single || '').trim()
+  if (cachedSingle && cachedScenePromptMatchesStyle(cachedSingle, mergedCfg)) {
     imagePrompt = String(sceneRow.polished_prompt_single).trim();
     log.info('[场景单图] 使用已保存的 polished_prompt_single，跳过文字AI', { scene_id: sceneId });
   } else {
+    if (cachedSingle) {
+      log.info('[场景单图] 画风已变化，重新生成缓存提示词', { scene_id: sceneId });
+    }
     const location = (sceneRow.location || '').toString().trim();
     const time = (sceneRow.time || '').toString().trim();
     const rawPrompt = (sceneRow.prompt || '').toString().trim();
@@ -509,7 +555,7 @@ async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style,
     ].filter(Boolean).join('\n');
     const inputText = sceneDesc || (location || '未知场景');
 
-    const systemPrompt = promptI18n.getScenePolishPromptSingle(mergedCfg);
+    const systemPrompt = [promptI18n.getScenePolishPromptSingle(mergedCfg), eraHint].filter(Boolean).join('\n\n');
     const userMsg = `请根据以下场景信息，生成单图场景参考图的提示词：\n\n${inputText}`;
 
     log.info('[场景单图] Step1 开始生成提示词', { scene_id: sceneId, location, time });
@@ -538,6 +584,7 @@ async function generateSceneSingleImage(db, log, cfg, sceneId, modelName, style,
     log.info('[场景单图] Step1 完成，开始Step2生图', { scene_id: sceneId });
   }
 
+  if (eraHint && !imagePrompt.includes(eraHint)) imagePrompt = `${eraHint}\n\n${imagePrompt}`;
   imagePrompt = await ensurePromptLanguageForModel(db, log, modelName, imagePrompt);
 
   const imageGen = imageClient.createAndGenerateImage(db, log, {

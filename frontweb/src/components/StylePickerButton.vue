@@ -17,91 +17,50 @@
       </span>
     </div>
 
-    <!-- 选择弹窗 -->
+    <!-- 选择弹窗：只展示两个制作主风格 -->
     <el-dialog
       v-model="visible"
-      title="选择生成风格"
+      title="选择画面风格"
       width="90vw"
-      style="max-width: 1100px"
+      style="max-width: 920px"
       class="style-picker-dialog"
       :append-to-body="true"
       destroy-on-close
-      @closed="showCustomEditor = false"
     >
-      <div class="spd-search">
-        <el-input
-          v-model="search"
-          placeholder="搜索风格名称..."
-          clearable
-          style="width: 240px"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
-        <span v-if="modelValue" class="spd-selected-hint">
-          已选：{{ getStyleLabel(modelValue) || displayLabel }}
-        </span>
+      <div class="spd-intro">
+        已精简为两种制作风格。选择后可在页面查看并修改具体提示词，同时自动选择推荐工作流和模型。
       </div>
 
       <div class="spd-body">
-        <template v-for="group in filteredGroups" :key="group.label">
-          <div class="spd-group-title">{{ group.label }}</div>
-          <div class="spd-grid">
-            <div
-              v-for="opt in group.options"
-              :key="opt.value"
-              class="spd-item"
-              :class="{ 'is-active': modelValue === opt.value }"
-              @click="select(opt)"
-            >
-              <div class="spd-thumb" :style="thumbStyle(opt)">
-                <img
-                  v-if="opt.thumb"
-                  :src="opt.thumb"
-                  :alt="opt.label"
-                  loading="lazy"
-                  @error="(e) => e.target.style.display = 'none'"
-                />
-                <span v-if="!opt.thumb" class="spd-thumb-text">{{ opt.label.slice(0, 2) }}</span>
-              </div>
+        <div class="spd-grid">
+          <div
+            v-for="opt in pickerOptions"
+            :key="opt.value"
+            class="spd-item"
+            :class="{ 'is-active': modelValue === opt.value }"
+            @click="select(opt)"
+          >
+            <div class="spd-thumb" :style="thumbStyle(opt)">
+              <img
+                v-if="opt.thumb"
+                :src="opt.thumb"
+                :alt="opt.label"
+                loading="lazy"
+                @error="(e) => e.target.style.display = 'none'"
+              />
+              <span v-if="!opt.thumb" class="spd-thumb-text">{{ opt.label.slice(0, 2) }}</span>
+            </div>
+            <div class="spd-item-body">
               <div class="spd-name">{{ opt.label }}</div>
-              <div v-if="modelValue === opt.value" class="spd-check">✓</div>
+              <div class="spd-desc">{{ opt.description }}</div>
             </div>
-          </div>
-        </template>
-
-        <template v-if="showCustomSection">
-          <div class="spd-group-title">其他</div>
-          <div class="spd-grid">
-            <div
-              class="spd-item"
-              :class="{ 'is-active': modelValue === CUSTOM_STYLE_VALUE }"
-              @click="openCustomEditor"
-            >
-              <div class="spd-thumb" :style="{ background: CUSTOM_SWATCH }">
-                <span class="spd-thumb-text">自定</span>
-              </div>
-              <div class="spd-name">自定义</div>
-              <div v-if="modelValue === CUSTOM_STYLE_VALUE" class="spd-check">✓</div>
-            </div>
-          </div>
-        </template>
-
-        <div v-if="showCustomEditor" class="spd-custom-editor">
-          <el-input
-            v-model="customDraft"
-            type="textarea"
-            :rows="4"
-            maxlength="500"
-            show-word-limit
-            placeholder="描述画面风格，例如：赛博朋克水墨，霓虹灯映在宣纸上…"
-          />
-          <div class="spd-custom-actions">
-            <el-button @click="showCustomEditor = false">取消</el-button>
-            <el-button type="primary" @click="confirmCustom">确认</el-button>
+            <div v-if="modelValue === opt.value" class="spd-check">✓</div>
           </div>
         </div>
 
-        <div v-if="filteredGroups.length === 0 && !showCustomSection" class="spd-empty">没有匹配的风格</div>
+        <div v-if="isLegacySelection" class="spd-legacy-hint">
+          当前项目使用的是旧风格「{{ displayLabel }}」。建议从上方改选两种新风格之一，以自动应用对应的推荐模型。
+        </div>
       </div>
 
       <template #footer>
@@ -114,11 +73,13 @@
 
 <script setup>
 import { ref, computed } from 'vue'
-import { ArrowDown, CircleClose, Search } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
-import { CUSTOM_STYLE_VALUE, getStyleLabel } from '@/constants/styleOptions'
-
-const CUSTOM_SWATCH = 'linear-gradient(135deg,#5b8def,#2dd4bf)'
+import { ArrowDown, CircleClose } from '@element-plus/icons-vue'
+import {
+  CUSTOM_STYLE_VALUE,
+  featuredStyleOptions,
+  findStyleOption,
+  getStyleLabel,
+} from '@/constants/styleOptions'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -130,70 +91,33 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'update:customPrompt', 'change'])
 
 const visible = ref(false)
-const search = ref('')
-const showCustomEditor = ref(false)
-const customDraft = ref('')
 
-const allOptions = computed(() => props.options.flatMap((g) => g.options))
-const selectedOption = computed(() => allOptions.value.find((o) => o.value === props.modelValue) || null)
-
-const isCustom = computed(() => props.modelValue === CUSTOM_STYLE_VALUE)
-
-const displayLabel = computed(() => {
-  if (isCustom.value) return '自定义'
-  return selectedOption.value?.label || ''
+/** 无论父组件传入什么，这里始终只展示已配置的两个主风格。 */
+const pickerOptions = computed(() => {
+  const allowed = new Set(featuredStyleOptions.map((o) => o.value))
+  const fromProps = (props.options || [])
+    .flatMap((g) => (Array.isArray(g?.options) ? g.options : []))
+    .filter((o) => allowed.has(o.value))
+  return fromProps.length ? fromProps : featuredStyleOptions
 })
 
-const triggerSwatchStyle = computed(() => {
-  if (isCustom.value) return { background: CUSTOM_SWATCH }
-  return swatchStyle(selectedOption.value)
-})
+const selectedOption = computed(() => findStyleOption(props.modelValue) || null)
+const displayLabel = computed(() => getStyleLabel(props.modelValue) || selectedOption.value?.label || '')
+const isLegacySelection = computed(() => !!props.modelValue
+  && !featuredStyleOptions.some((o) => o.value === props.modelValue))
 
-const showCustomSection = computed(() => {
-  const kw = search.value.trim().toLowerCase()
-  if (!kw) return true
-  return '自定义'.includes(kw) || 'custom'.includes(kw) || kw.includes('自定义') || kw.includes('custom')
-})
-
-const filteredGroups = computed(() => {
-  const kw = search.value.trim().toLowerCase()
-  if (!kw) return props.options
-  return props.options
-    .map((g) => ({ ...g, options: g.options.filter((o) => o.label.toLowerCase().includes(kw) || o.value.toLowerCase().includes(kw)) }))
-    .filter((g) => g.options.length > 0)
-})
+const triggerSwatchStyle = computed(() => ({
+  background: selectedOption.value?.color || 'linear-gradient(135deg,#64748b,#94a3b8)',
+}))
 
 function thumbStyle(opt) {
   if (opt.thumb) return {}
   return { background: opt.color || 'linear-gradient(135deg,#667eea,#764ba2)' }
 }
 
-function swatchStyle(opt) {
-  return { background: opt?.color || 'linear-gradient(135deg,#667eea,#764ba2)' }
-}
-
-function openCustomEditor() {
-  customDraft.value = props.customPrompt || ''
-  showCustomEditor.value = true
-}
-
-function confirmCustom() {
-  const text = customDraft.value.trim()
-  if (!text) {
-    ElMessage.warning('请填写画风描述')
-    return
-  }
-  emit('update:customPrompt', text)
-  emit('update:modelValue', CUSTOM_STYLE_VALUE)
-  emit('change', CUSTOM_STYLE_VALUE)
-  showCustomEditor.value = false
-  visible.value = false
-}
-
 function select(opt) {
   emit('update:modelValue', opt.value)
   emit('change', opt.value)
-  showCustomEditor.value = false
   visible.value = false
 }
 
@@ -205,7 +129,6 @@ function clearSelection() {
 
 function clearAndClose() {
   clearSelection()
-  showCustomEditor.value = false
   visible.value = false
 }
 </script>
@@ -227,7 +150,8 @@ function clearAndClose() {
   font-size: 13px;
   color: var(--el-text-color-placeholder);
   user-select: none;
-  min-width: 150px;
+  min-width: 170px;
+  max-width: 230px;
   transition: border-color 0.2s;
   position: relative;
 }
@@ -251,6 +175,9 @@ function clearAndClose() {
 }
 .spt-placeholder {
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .spt-arrow {
   font-size: 12px;
@@ -269,54 +196,49 @@ function clearAndClose() {
 }
 
 /* 弹窗内部 */
-.spd-search {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.spd-selected-hint {
+.spd-intro {
+  margin-bottom: 14px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-text-color-regular);
   font-size: 13px;
-  color: var(--el-color-primary);
+  line-height: 20px;
 }
 .spd-body {
   max-height: 65vh;
   overflow-y: auto;
-  padding-right: 6px;
-}
-.spd-group-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
-  padding: 6px 0 8px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  margin-bottom: 10px;
+  padding-right: 2px;
 }
 .spd-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-  gap: 12px;
-  margin-bottom: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
 }
 .spd-item {
   cursor: pointer;
-  border-radius: 8px;
+  display: flex;
+  align-items: stretch;
+  min-height: 132px;
+  border-radius: 10px;
   overflow: hidden;
-  border: 2px solid transparent;
-  transition: border-color 0.15s, transform 0.1s;
+  border: 2px solid var(--el-border-color-lighter);
+  transition: border-color 0.15s, transform 0.1s, box-shadow 0.15s;
   position: relative;
   background: var(--el-fill-color-light);
 }
 .spd-item:hover {
   border-color: var(--el-color-primary-light-5);
   transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
 }
 .spd-item.is-active {
   border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
 }
 .spd-thumb {
-  width: 100%;
-  aspect-ratio: 3/4;
+  width: 112px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -330,55 +252,58 @@ function clearAndClose() {
   display: block;
 }
 .spd-thumb-text {
-  font-size: 20px;
-  font-weight: 700;
-  color: rgba(255, 255, 255, 0.85);
-  text-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  font-size: 28px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.9);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   letter-spacing: 1px;
 }
+.spd-item-body {
+  flex: 1;
+  min-width: 0;
+  padding: 15px 14px;
+}
 .spd-name {
-  font-size: 12px;
-  text-align: center;
-  padding: 4px 4px 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
   color: var(--el-text-color-primary);
+  padding-right: 18px;
+}
+.spd-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--el-text-color-secondary);
 }
 .spd-check {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 18px;
-  height: 18px;
+  top: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   background: var(--el-color-primary);
   color: #fff;
-  font-size: 11px;
+  font-size: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
 }
-.spd-empty {
-  text-align: center;
-  padding: 40px;
-  color: var(--el-text-color-placeholder);
-  font-size: 13px;
+.spd-legacy-hint {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--el-color-warning);
+  border-radius: 6px;
+  color: var(--el-color-warning-dark-2);
+  font-size: 12px;
+  line-height: 19px;
 }
-.spd-custom-editor {
-  margin-top: 4px;
-  margin-bottom: 12px;
-  padding: 12px;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-lighter);
-}
-.spd-custom-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 10px;
+@media (max-width: 720px) {
+  .spd-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
 

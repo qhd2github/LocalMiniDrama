@@ -910,10 +910,12 @@ function getSceneExtractionPrompt(cfg, style) {
     return `[Task] Extract all unique scene backgrounds from the script
 
 [Requirements]
-1. Identify all different scenes (location + time combinations) in the script
-2. Generate detailed **English** image generation prompts for each scene
+1. Output **ONE record per unique LOCATION**. If the same location appears multiple times, at different relative narrative moments, with camera changes, or with prop damage / state changes, merge them into ONE scene record. Do NOT split by relative time words like "a moment later", "immediately after", "later", or by object state changes.
+2. Generate detailed **English** image generation prompts for each scene. Describe the clean, complete base state of that location.
 3. **Important**: Scene descriptions must be **pure backgrounds** without any characters, people, or actions
-4. Prompt requirements:
+4. The time field is only an actual time of day (morning / daytime / dusk / night). Never use relative narrative time such as "a moment later", "immediately after", or "later".
+5. **Architecture, props and environment must match the story's historical period / background time.** If the story is set in ancient China, all buildings and fixtures must follow ancient Chinese forms; never introduce modern architecture or modern objects.
+6. Prompt requirements:
    - Must use **English**, no Chinese characters
    - Detailed description of scene, time, atmosphere, style
    - Must explicitly specify "no people, no characters, empty scene"
@@ -924,7 +926,7 @@ function getSceneExtractionPrompt(cfg, style) {
 **CRITICAL: Return ONLY a valid JSON array. Do NOT include any markdown code blocks. Start directly with [ and end with ].**
 Each element: location, time, prompt (English image generation prompt for pure background).`;
   }
-  const _sceneLocked = `\n5. **风格要求**：${s}\n   - **图片比例**：${imageRatio}\n\n【输出格式】\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块。直接以 [ 开头，以 ] 结尾。**\n每个元素包含：location（地点）, time（时间）, prompt（完整的中文图片生成提示词，纯背景，明确说明无人物）。`;
+  const _sceneLocked = `\n5. **同一地点只保留一条**：不按“片刻后/紧接/稍后”等相对时间、机位变化或道具状态变化拆分；time 只写实际时段。\n6. **时代与建筑**：建筑、器物和环境必须符合故事发生的时代背景；古代故事必须使用中国古代建筑形制，不得出现现代建筑或现代物品。\n7. **风格要求**：${s}\n   - **图片比例**：${imageRatio}\n\n【输出格式】\n**重要：必须只返回纯JSON数组，不要包含任何markdown代码块。直接以 [ 开头，以 ] 结尾。**\n每个元素包含：location（地点）, time（时间）, prompt（完整的中文图片生成提示词，纯背景，明确说明无人物）。`;
   const _sceneOverride = _overrideCache['scene_extraction'];
   if (_sceneOverride) {
     return _sceneOverride + _sceneLocked;
@@ -932,11 +934,13 @@ Each element: location, time, prompt (English image generation prompt for pure b
   return `【任务】从剧本中提取所有唯一的场景背景
 
 【要求】
-1. 识别剧本中所有不同的场景（地点+时间组合）
-2. 为每个场景生成详细的**中文**图片生成提示词（Prompt）
-3. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素
-4. **重要**：prompt 字段必须为中文，不得使用英文（风格词如 realistic 可保留）
-5. **风格要求**：${s}
+1. **同一个地点默认只输出一条场景**：同一地点重复出现、时间推移（片刻后/紧接/稍后等）、机位变化、道具损坏或状态变化，都合并成一条，不按这些差异拆分。保留该地点最干净、完整的**基础状态**作为环境参考。
+2. **time 只写真实时段**（清晨/白天/黄昏/夜晚等），不要写“片刻后/紧接/稍后”等相对叙事时间。
+3. **建筑、道具与环境必须符合故事发生的时代背景（背景时间）**：若故事发生在古代，必须明确写成中国古代建筑形制（如木构梁柱、青砖黛瓦、飞檐/木檐、古旧木门窗、青石或夯土地面），不得出现现代建筑、现代门窗、电器或现代家具。
+4. 为每个场景生成详细的**中文**图片生成提示词（Prompt），描述该地点的基础空镜。
+5. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素
+6. **重要**：prompt 字段必须为中文，不得使用英文（风格词如 realistic 可保留）
+7. **风格要求**：${s}
    - **图片比例**：${imageRatio}
 
 【输出格式】

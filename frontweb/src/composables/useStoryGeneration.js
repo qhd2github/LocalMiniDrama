@@ -17,6 +17,8 @@ export async function runGenerateStoryFromPremise({
   scriptTitle,
   generationStyle,
   customStylePrompt,
+  stylePromptZh,
+  stylePromptEn,
   projectAspectRatio,
   store,
   router,
@@ -38,6 +40,9 @@ export async function runGenerateStoryFromPremise({
     ElMessage.warning('请先输入故事梗概')
     return { ok: false }
   }
+  const stylePromptOverrides = stylePromptZh != null || stylePromptEn != null
+    ? { style_prompt_zh: stylePromptZh || '', style_prompt_en: stylePromptEn || '' }
+    : undefined
 
   storyGenerating.value = true
   try {
@@ -49,7 +54,7 @@ export async function runGenerateStoryFromPremise({
         genre: storyType || undefined,
         style: generationStyle || undefined,
         metadata: {
-          ...stylePromptMetadataForSave(generationStyle, customStylePrompt),
+          ...stylePromptMetadataForSave(generationStyle, customStylePrompt, stylePromptOverrides),
           story_style: storyStyle || undefined,
           aspect_ratio: projectAspectRatio || '16:9',
         },
@@ -85,7 +90,7 @@ export async function runGenerateStoryFromPremise({
         genre: storyType || undefined,
         drama_style: generationStyle || undefined,
         metadata: {
-          ...stylePromptMetadataForSave(generationStyle, customStylePrompt),
+          ...stylePromptMetadataForSave(generationStyle, customStylePrompt, stylePromptOverrides),
           story_style: storyStyle || undefined,
           aspect_ratio: projectAspectRatio || '16:9',
         },

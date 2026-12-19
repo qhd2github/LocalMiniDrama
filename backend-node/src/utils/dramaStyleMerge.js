@@ -1,6 +1,6 @@
 'use strict';
 
-const { resolveStylePreset } = require('../constants/generationStylePresets');
+const { resolveStylePreset, upgradeLegacyAutoStylePrompts } = require('../constants/generationStylePresets');
 
 /**
  * 从剧集行解析画风：优先使用 metadata 里由前端写入的完整提示词（与 styleOptions 一致），
@@ -19,9 +19,11 @@ function parseDramaMetadata(dramaRow) {
 function styleFieldsFromDramaRow(dramaRow) {
   if (!dramaRow) return { zh: '', en: '', legacy: '' };
   const meta = parseDramaMetadata(dramaRow);
-  const zh = meta.style_prompt_zh != null ? String(meta.style_prompt_zh).trim() : '';
-  const en = meta.style_prompt_en != null ? String(meta.style_prompt_en).trim() : '';
+  const rawZh = meta.style_prompt_zh != null ? String(meta.style_prompt_zh).trim() : '';
+  const rawEn = meta.style_prompt_en != null ? String(meta.style_prompt_en).trim() : '';
   const legacy = dramaRow.style != null ? String(dramaRow.style).trim() : '';
+  // 第一版自动画风里混入了人物/人脸描写，会污染道具、场景提示词；精确匹配旧默认时无感升级。
+  const { zh, en } = upgradeLegacyAutoStylePrompts(legacy, rawZh, rawEn);
   return { zh, en, legacy };
 }
 

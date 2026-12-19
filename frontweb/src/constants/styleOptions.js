@@ -1,8 +1,74 @@
 /** 自定义画风：dramas.style 固定短标识，完整描述写在 metadata.style_prompt_* */
 export const CUSTOM_STYLE_VALUE = 'custom'
 
-/** 影像风格选项 - 静态配置数据 */
+/**
+ * 面向 AI 漫剧/短剧的两个主风格。
+ *
+ * 风格选择器只展示 featuredStyleOptions；旧风格仍保留在下方 legacyGenerationStyleOptions 中，
+ * 仅用于已有项目按 value 展示名称、回填提示词，避免升级后旧项目变成一串英文 value。
+ *
+ * recommendedWorkflows 里的值对应「AI 配置 → 图片/视频 → 模型」列表中的 ComfyUI 工作流名。
+ * 选风格时按角色图、场景图、道具图、分镜图、视频分别自动选中这些工作流。
+ */
+export const featuredStyleOptions = [
+  {
+    label: '真人电影感网剧',
+    value: 'live_action_cinematic',
+    description: '真人实拍 · 电影镜头 · 自然肤质 · 克制高级调色，适合都市、情感、悬疑等真人电影感网剧。',
+    // 注意：风格词会同时拼进人物、道具、场景提示词。这里只写摄影质感与镜头语言，
+    // 不要写「真实人物面部 / human faces」等内容，否则道具、空景也会被带出人物。
+    prompt: '电影实拍质感，照片级写实电影摄影风格，真实自然的光影与材质细节，电影级明暗层次，柔和高光与丰富暗部，浅景深，35mm/50mm电影镜头，细腻胶片颗粒，低饱和克制的电影调色，真实镜头光学质感，自然运动模糊，高清影视级画质',
+    promptEn: 'cinematic live-action film look, photorealistic cinematic photography, natural realistic lighting and material detail, rich cinematic tonal range with soft highlights and deep shadow detail, shallow depth of field, 35mm and 50mm cinema lenses, fine film grain, restrained low-saturation cinematic color grade, authentic lens optics, natural motion blur, high-definition cinema image quality',
+    color: 'linear-gradient(135deg,#111827,#b58a4a)',
+    recommendedWorkflows: {
+      character: 'T04-Krea2-int8-角色设定三视图',
+      scene: 'juggernaut-xl-scene',
+      prop: 'juggernaut-xl-prop',
+      storyboardImage: 'juggernaut-xl-t2i',
+      storyboardVideo: 'U17-MiniMax-H3-latent放大双采8步',
+    },
+  },
+  {
+    label: '3D卡通电影',
+    value: '3d_cartoon_film',
+    description: '院线级3D卡通角色 · 柔和全局光 · 明快高级配色，适合奇幻冒险、合家欢、动画电影感短剧。',
+    // 同样只写 3D 动画渲染语言，不写角色眼睛/皮肤/毛发等会污染道具和空景的内容词。
+    prompt: '院线级3D卡通动画电影质感，高级风格化3D CGI动画渲染，圆润鲜明的造型语言，细腻PBR材质与柔和次表面散射，电影级全局光照、柔和轮廓光与通透体积光，明快而和谐的高级配色，富有想象力的精致细节，电影镜头构图与浅景深，流畅的动画电影画面',
+    promptEn: 'theatrical 3D cartoon animated feature film look, high-end stylized 3D CGI animation rendering, appealing rounded forms, refined PBR materials and soft subsurface scattering, cinematic global illumination, soft rim light, luminous volumetric atmosphere, vibrant harmonious color palette, richly detailed imaginative design, cinematic lens composition and shallow depth of field, polished animated movie frame',
+    color: 'linear-gradient(135deg,#6d28d9,#f59e0b)',
+    recommendedWorkflows: {
+      character: 'C01-文生图-Zimage基础版',
+      scene: 'C01-文生图-Zimage基础版',
+      prop: 'C01-文生图-Zimage基础版',
+      storyboardImage: 'C01-文生图-Zimage基础版',
+      storyboardVideo: 'U17-MiniMax-H3-latent放大双采8步',
+    },
+  },
+]
+
+/**
+ * 第一版风格提示词里写了「真实人物面部 / human faces / 眼睛皮肤」等内容。
+ * 它们会被重复拼进场景、道具提示词并压过“无人物”约束，导致空景和道具生出人像。
+ * 仅当项目里保存的恰好还是这版自动默认值时才升级；用户自己改过的文案不会动。
+ */
+export const legacyAutoStylePromptsV1 = {
+  live_action_cinematic: {
+    zh: '真人电影感网剧，真人实拍，现实主义的电影表演，自然真实的人物面部、皮肤纹理、发丝与衣料细节，克制细腻的面部微表情，真实可信的场景与服化道，有叙事动机的自然光与实用光源，电影级明暗层次与柔和高光，浅景深，35mm/50mm电影镜头，细腻胶片颗粒，低饱和高级电影调色，真实镜头光学质感，自然运动模糊，高清影视级画质',
+    en: 'live-action cinematic web series, photorealistic live-action footage, grounded realistic film performances, real human faces with natural skin texture and subtle micro-expressions, detailed hair and authentic fabric, believable production design, motivated natural and practical lighting, rich cinematic tonal range with soft highlights and deep shadow detail, shallow depth of field, 35mm and 50mm cinema lenses, fine film grain, restrained low-saturation cinematic color grade, authentic lens optics, natural motion blur, high-definition cinema image quality',
+  },
+  '3d_cartoon_film': {
+    zh: '院线级3D卡通动画电影，风格化非写实3D卡通角色，圆润可爱的角色比例与夸张生动的大眼睛表情，柔和次表面散射的卡通皮肤，成束塑形的毛发、精致布料与道具，细腻PBR材质，电影级全局光照、柔和轮廓光与通透体积光，明快而和谐的高级配色，富有想象力的精致场景细节，高级3D动画渲染质感，电影镜头构图与浅景深，流畅的动画电影画面',
+    en: 'theatrical 3D cartoon animated feature film, stylized non-photorealistic 3D cartoon characters, appealing rounded proportions, expressive oversized eyes and lively expressions, soft subsurface-scattered cartoon skin, sculpted hair clumps, detailed stylized fabrics and props, refined PBR materials, cinematic global illumination, soft rim light, luminous volumetric atmosphere, vibrant harmonious color palette, richly detailed imaginative environment, high-end 3D animation rendering, cinematic lens composition and shallow depth of field, polished animated movie frame',
+  },
+}
+
+/** 风格选择器只展示这两个主风格。 */
 export const generationStyleOptions = [
+  { label: '画面风格', options: featuredStyleOptions },
+]
+
+/** 旧版风格选项：仅用于兼容已有项目，不再出现在风格选择器中。 */
+const legacyGenerationStyleOptions = [
   {
     label: '写实 / 影视',
     options: [
@@ -202,7 +268,9 @@ export const generationStyleOptions = [
  * @returns {object|null}
  */
 export function findStyleOption(val) {
-  for (const group of generationStyleOptions) {
+  const featured = featuredStyleOptions.find(o => o.value === val)
+  if (featured) return featured
+  for (const group of legacyGenerationStyleOptions) {
     const found = group.options.find(o => o.value === val)
     if (found) return found
   }
@@ -239,13 +307,69 @@ export function getStylePromptZh(val) {
 }
 
 /**
+ * 风格预设的默认中英文提示词（不受用户已保存的编辑内容影响）。
+ */
+export function getStyleDefaultPrompts(val) {
+  const v = (val || '').toString().trim()
+  if (!v || v === CUSTOM_STYLE_VALUE) return { zh: '', en: '' }
+  const opt = findStyleOption(v)
+  if (!opt) return { zh: v, en: v }
+  return {
+    zh: opt.prompt || opt.promptEn || '',
+    en: opt.promptEn || opt.prompt || '',
+  }
+}
+
+/**
+ * 读取项目应显示/使用的风格提示词：优先 metadata 中用户可编辑的版本，其次预设默认值。
+ */
+export function resolveStylePromptsFromDrama(styleValue, metadata) {
+  const meta = metadata && typeof metadata === 'object' ? metadata : {}
+  const defaults = getStyleDefaultPrompts(styleValue)
+  const legacy = legacyAutoStylePromptsV1[(styleValue || '').toString().trim()]
+  let zh = meta.style_prompt_zh != null ? String(meta.style_prompt_zh).trim() : defaults.zh
+  let en = meta.style_prompt_en != null ? String(meta.style_prompt_en).trim() : defaults.en
+  // 自动升级第一版带人物描写的默认画风词（只认完全相同的旧默认值，保留用户自定义）。
+  if (legacy && zh === legacy.zh) zh = defaults.zh
+  if (legacy && en === legacy.en) en = defaults.en
+  return {
+    zh,
+    en,
+  }
+}
+
+/**
+ * 某个主风格推荐使用的模型/工作流。旧风格没有推荐映射。
+ * @param {string} val 风格 value
+ * @returns {{character?:string, scene?:string, prop?:string, storyboardImage?:string, storyboardVideo?:string}|null}
+ */
+export function getStyleRecommendedWorkflows(val) {
+  const v = (val || '').toString().trim()
+  if (!v) return null
+  const opt = featuredStyleOptions.find(o => o.value === v)
+  if (!opt || !opt.recommendedWorkflows) return null
+  return { ...opt.recommendedWorkflows }
+}
+
+/**
  * 保存剧集 metadata 时用：与后端约定字段 style_prompt_zh / style_prompt_en。
  * 未选风格时返回空串，写入后可覆盖旧 metadata 中的画风字段。
  * 自定义画风（custom）时第二参数为用户描述，zh/en 写入同一文本。
+ * overrides 用于保存用户在「风格设置」里直接改过的中英文提示词；缺省时仍回落到预设默认值。
  */
-export function stylePromptMetadataForSave(styleValue, customPrompt) {
+export function stylePromptMetadataForSave(styleValue, customPrompt, overrides) {
   const v = (styleValue || '').toString().trim()
   if (!v) return { style_prompt_zh: '', style_prompt_en: '' }
+  if (overrides && typeof overrides === 'object') {
+    const hasZh = Object.prototype.hasOwnProperty.call(overrides, 'style_prompt_zh')
+    const hasEn = Object.prototype.hasOwnProperty.call(overrides, 'style_prompt_en')
+    if (hasZh || hasEn) {
+      return {
+        style_prompt_zh: hasZh ? String(overrides.style_prompt_zh ?? '').trim() : '',
+        style_prompt_en: hasEn ? String(overrides.style_prompt_en ?? '').trim() : '',
+      }
+    }
+  }
   if (v === CUSTOM_STYLE_VALUE) {
     const text = (customPrompt != null ? String(customPrompt) : '').trim()
     return { style_prompt_zh: text, style_prompt_en: text }

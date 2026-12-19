@@ -50,12 +50,15 @@ describe('scene extraction dedupe', () => {
     assert.equal(normalizeSceneLocation(' 阴家·柴房 '), normalizeSceneLocation('阴家柴房'));
   });
 
-  it('tells the model to merge repeated scene headings and omit transient states', () => {
+  it('tells the model one reusable base per location, match the era, and omit transient states', () => {
     const zh = promptI18n.getSceneExtractionPrompt({ app: { language: 'zh' }, style: {} }, '');
-    assert.match(zh, /同一地点\+时间只输出一条/);
+    assert.match(zh, /同一个地点默认只输出一条场景/);
+    assert.match(zh, /time 只写真实时段/);
+    assert.match(zh, /时代背景/);
     assert.match(zh, /不要.*临时道具或状态/);
     const en = promptI18n.getSceneExtractionPrompt({ app: { language: 'en' }, style: {} }, '');
-    assert.match(en, /exactly ONE entry per location \+ time combination/i);
+    assert.match(en, /exactly ONE entry per unique LOCATION/i);
+    assert.match(en, /historical period \/ background time/i);
     assert.match(en, /transient props or one-beat states/i);
   });
 });

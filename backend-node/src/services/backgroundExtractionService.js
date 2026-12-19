@@ -4,12 +4,9 @@ const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
 const sceneService = require('./sceneService');
 const { safeParseAIJSON, extractFirstArray } = require('../utils/safeJson');
-<<<<<<< HEAD
-const { detectStoryEra, getStoryEraGuidance } = require('../utils/storyEra');
-const { dedupeScenesByLocation } = require('../utils/sceneDedupe');
-=======
 const { dedupeScenesByLocationTime } = require('../utils/sceneDedup');
->>>>>>> 7bc3daf9847907a6f999d5dd41122f7919a71b20
+const { dedupeScenesByLocation } = require('../utils/sceneDedupe');
+const { detectStoryEra, getStoryEraGuidance } = require('../utils/storyEra');
 
 function normalizeLanguage(language) {
   const lang = (language || '').toString().trim().toLowerCase();

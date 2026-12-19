@@ -6013,21 +6013,12 @@ async function loadDrama() {
     storyInput.value = (d.description || '').toString().trim()
     storyStyle.value = (d.metadata && d.metadata.story_style) ? d.metadata.story_style : ''
     storyType.value = d.genre || ''
-<<<<<<< HEAD
     const loadedStyle = d.style || ''
     generationStyle.value = loadedStyle
     const stylePrompts = resolveStylePromptsFromDrama(loadedStyle, d.metadata)
     stylePromptZh.value = stylePrompts.zh
     stylePromptEn.value = stylePrompts.en
     customStylePrompt.value = loadedStyle === CUSTOM_STYLE_VALUE ? stylePrompts.zh : ''
-    projectAspectRatio.value = (d.metadata && d.metadata.aspect_ratio) ? d.metadata.aspect_ratio : '16:9'
-=======
-    generationStyle.value = d.style || ''
-    if ((d.style || '') === CUSTOM_STYLE_VALUE) {
-      customStylePrompt.value = (d.metadata?.style_prompt_zh || d.metadata?.style_prompt_en || '').toString()
-    } else {
-      customStylePrompt.value = ''
-    }
     const loadedAspectRatio = (d.metadata && d.metadata.aspect_ratio) ? d.metadata.aspect_ratio : '16:9'
     if (!projectAspectRatioSaving.value) {
       projectAspectRatio.value = loadedAspectRatio
@@ -6038,7 +6029,6 @@ async function loadDrama() {
       videoAspectRatio.value = loadedVideoAspectRatio
       persistedVideoAspectRatio = loadedVideoAspectRatio
     }
->>>>>>> 7bc3daf9847907a6f999d5dd41122f7919a71b20
     videoClipDuration.value = (d.metadata && d.metadata.video_clip_duration) ? Number(d.metadata.video_clip_duration) : 5
     storyboardIncludeNarration.value = !!(d.metadata && d.metadata.storyboard_include_narration)
     storyboardBatchSize.value = Number(d.metadata && d.metadata.storyboard_batch_size) || 0

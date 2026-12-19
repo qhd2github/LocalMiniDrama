@@ -99,6 +99,7 @@ const { flattenModelIds, pickModelId } = require('./modelId');
 const { ipv4Request, formatNetError } = require('../utils/ipv4Http');
 const storageLayout = require('./storageLayout');
 const { getFfmpegPath, getFfprobePath, hasLocalFfmpeg } = require('../utils/ffmpegPath');
+const { sanitizeVideoStyleText } = require('../utils/videoStyleSanitize');
 
 /** @returns {{ dir: string, relPrefix: string }} 与图片 uploads 一致的工程子目录规则 */
 function resolveVideosDir(storagePath, projectSubdir) {
@@ -262,6 +263,34 @@ function probeVideoPixels(absPath) {
   }
 }
 
+/** 源画幅与目标画幅的相对偏差 ≤ 此值时裁切填满（不产生黑边），偏差过大才加边保护画面内容 */
+const VIDEO_ASPECT_FILL_TOLERANCE = 0.06;
+
+/**
+ * 生成 ffmpeg 归一化滤镜：轻微画幅偏差用 cover 裁切填满目标画布，避免出现左右/上下黑边；
+ * 偏差过大（模型返回了完全不同的画幅）才用 contain + 黑边，避免把主体裁掉。
+ * H3 等模型按 32 对齐取整，常输出 1280x736、1280x752 这类略偏离 16:9 的尺寸。
+ */
+function buildNormalizeVideoFilter(srcW, srcH, tw, th) {
+  const sw = Number(srcW) || 0;
+  const sh = Number(srcH) || 0;
+  const srcAspect = sw > 0 && sh > 0 ? sw / sh : 0;
+  const targetAspect = tw > 0 && th > 0 ? tw / th : 0;
+  const relDiff = srcAspect > 0 && targetAspect > 0
+    ? Math.abs(srcAspect - targetAspect) / Math.max(srcAspect, targetAspect)
+    : 1;
+  if (relDiff <= VIDEO_ASPECT_FILL_TOLERANCE) {
+    return {
+      mode: 'crop',
+      vf: `scale=${tw}:${th}:force_original_aspect_ratio=increase:flags=lanczos,crop=${tw}:${th},setsar=1`,
+    };
+  }
+  return {
+    mode: 'pad',
+    vf: `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2:black,setsar=1`,
+  };
+}
+
 function normalizeVideoFileToTargetPixels(absPath, tw, th, log, videoGenId) {
   if (!absPath || !tw || !th || !fs.existsSync(absPath)) return false;
   if (!hasLocalFfmpeg()) {
@@ -284,7 +313,7 @@ function normalizeVideoFileToTargetPixels(absPath, tw, th, log, videoGenId) {
     return false;
   }
   const ffmpeg = getFfmpegPath();
-  const vf = `scale=${tw}:${th}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${tw}:${th}:(ow-iw)/2:(oh-ih)/2:black`;
+  const { mode, vf } = buildNormalizeVideoFilter(src.w, src.h, tw, th);
   const tmpOut = absPath + '.norm-' + randomUUID().slice(0, 8) + (path.extname(absPath) || '.mp4');
   // 只用高质量档：crf 18 + slow 以尽量减少二次编码损失
   const baseArgs = ['-y', '-i', absPath, '-vf', vf, '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
@@ -320,7 +349,7 @@ function normalizeVideoFileToTargetPixels(absPath, tw, th, log, videoGenId) {
   try {
     fs.unlinkSync(absPath);
     fs.renameSync(tmpOut, absPath);
-    log.info('[视频] 已统一画幅尺寸', { videoGenId, w: tw, h: th });
+    log.info('[视频] 已统一画幅尺寸', { videoGenId, w: tw, h: th, mode });
     return true;
   } catch (e) {
     log.warn('[视频] 替换归一化文件失败', { videoGenId, error: e.message });
@@ -759,9 +788,13 @@ async function processVideoGeneration(db, log, videoGenId) {
     try {
       if (row.storyboard_id) {
         const sbMode = db.prepare('SELECT creation_mode FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(Number(row.storyboard_id));
-        if (sbMode && sbMode.creation_mode === 'universal' && /@\s*图\s*片\s*\d/.test(String(row.prompt || ''))) {
+        const promptText = String(row.prompt || '');
+        const looksUniversalPrompt =
+          /(?:^|\n)\s*画面风格和类型\s*[:：]/.test(promptText) ||
+          /生成一个由以下\s*\d+\s*个分镜组成的视频/.test(promptText);
+        if (sbMode && sbMode.creation_mode === 'universal' && looksUniversalPrompt) {
           const { validateUniversalPromptBindings } = require('./universalPromptBinding');
-          const bindCheck = validateUniversalPromptBindings(db, Number(row.storyboard_id), String(row.prompt || ''), {
+          const bindCheck = validateUniversalPromptBindings(db, Number(row.storyboard_id), promptText, {
             persistSnapshot: true,
           });
           if (bindCheck && bindCheck.ok === false) {
@@ -892,7 +925,8 @@ function createGeneration(db, log, body) {
   const dramaId = Number(body.drama_id) || 0;
   const storyboardId = body.storyboard_id != null ? Number(body.storyboard_id) : null;
   let prompt = body.prompt || '';
-  const style = (body.style || '').toString().trim();
+  // 「全身像 / 纯色背景」只属于设定图，注入视频会把成片场景刷成白底
+  const style = sanitizeVideoStyleText((body.style || '').toString().trim());
   if (style) {
     const baseLower = String(prompt || '').toLowerCase();
     const styleLower = style.toLowerCase();
@@ -956,6 +990,7 @@ function deleteById(db, log, id) {
 
 module.exports = {
   resolutionTargetPixels,
+  buildNormalizeVideoFilter,
   normalizeVideoFileToTargetPixels,
   downloadVideoToLocal,
   list,

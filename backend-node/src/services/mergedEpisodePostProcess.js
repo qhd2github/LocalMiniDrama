@@ -28,6 +28,303 @@ function formatSrtTimestamp(ms) {
   return `${p2(h)}:${p2(m)}:${p2(s)},${String(z).padStart(3, '0')}`;
 }
 
+/** 单条字幕最多显示的字数（中文） */
+const SUBTITLE_MAX_CHARS = 18;
+
+function stripOuterQuotes(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^[“"「『]+/, '')
+    .replace(/[”"」』]+$/, '')
+    .trim();
+}
+
+/**
+ * 从分镜对白里提取要显示的台词（去掉「角色：」前缀和包裹引号）。
+ * 同一行可能有多个「角色："台词"」片段，会逐个提取。
+ */
+function extractDialogueSubtitleSegments(dialogue) {
+  const raw = String(dialogue || '').replace(/\r\n?/g, '\n').trim();
+  if (!raw) return [];
+  const segments = [];
+  const quotedRe = /[^\s：:“”"「」『』]{1,12}\s*[：:]\s*(?:“([^”]*)”|"([^"]*)"|「([^」]*)」|『([^』]*)』)/g;
+  let m;
+  while ((m = quotedRe.exec(raw))) {
+    const t = String(m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (t) segments.push(t);
+  }
+  if (segments.length > 0) return segments;
+  return raw
+    .split(/\n+/)
+    .map((line) => {
+      let t = line.trim();
+      if (!t) return '';
+      // 只去掉行首的「角色：」，避免把「12:30」这类时间误判成角色
+      t = t.replace(/^[\u4e00-\u9fa5A-Za-z·][\u4e00-\u9fa5A-Za-z0-9_·]{0,11}\s*[：:]\s*/, '');
+      return stripOuterQuotes(t);
+    })
+    .filter(Boolean);
+}
+
+/** 按句末标点拆成句子（保留标点），用于把台词对应到多拍提示词里的子分镜 */
+function splitSubtitleSentences(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return [];
+  const sentences = s.match(/[^。！？!?；;…]+[。！？!?；;…]*|[。！？!?；;…]+/g) || [s];
+  return sentences.map((x) => x.trim()).filter(Boolean);
+}
+
+/** 按标点和长度把一段字幕文案切成适合屏幕阅读的短句 */
+function splitSubtitleChunks(text, maxChars = SUBTITLE_MAX_CHARS) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return [];
+  const limit = Math.max(6, Number(maxChars) || SUBTITLE_MAX_CHARS);
+  const sentences = splitSubtitleSentences(s);
+  const chunks = [];
+  const pushPiece = (piece) => {
+    const p = String(piece || '').trim();
+    if (p) chunks.push(p);
+  };
+  for (const sent of sentences) {
+    let rest = sent.trim();
+    while (rest) {
+      const chars = Array.from(rest);
+      if (chars.length <= limit) {
+        pushPiece(rest);
+        break;
+      }
+      let cut = limit;
+      for (let i = Math.min(limit, chars.length) - 1; i >= Math.max(4, Math.floor(limit / 2)); i -= 1) {
+        if (/[，,、：:\s]/.test(chars[i])) {
+          cut = i + 1;
+          break;
+        }
+      }
+      pushPiece(chars.slice(0, cut).join(''));
+      rest = chars.slice(cut).join('').trim();
+    }
+  }
+  // 把相邻的过短片段合并，避免闪出两三个字的碎片
+  const merged = [];
+  for (const c of chunks) {
+    const last = merged[merged.length - 1];
+    if (last && Array.from(last).length + Array.from(c).length <= limit) {
+      merged[merged.length - 1] = last + c;
+    } else {
+      merged.push(c);
+    }
+  }
+  return merged;
+}
+
+/**
+ * 解析全能分镜提示词里的子分镜（拍）：
+ *   「分镜1： 2秒: …… 分镜2： 3秒: ……」（可能在同一行，也可能分行）
+ * 返回 [{ index, durationSec, body }]。解析不到时返回 []，调用方回退到按整段时长铺开。
+ */
+function parseSubShotBeats(text) {
+  const src = String(text || '').replace(/\r\n?/g, '\n');
+  if (!src.trim()) return [];
+  const re = /(?:^|\s)(?:分镜|镜头)\s*(\d+)\s*[：:]\s*/g;
+  const marks = [];
+  let m;
+  while ((m = re.exec(src))) {
+    marks.push({ index: Number(m[1]), matchStart: m.index, bodyStart: m.index + m[0].length });
+  }
+  if (marks.length === 0) return [];
+  const beats = [];
+  for (let i = 0; i < marks.length; i++) {
+    const nextStart = i + 1 < marks.length ? marks[i + 1].matchStart : src.length;
+    const afterHeader = src.slice(marks[i].bodyStart, nextStart);
+    const dm = afterHeader.match(/^\s*(\d+(?:\.\d+)?)\s*(?:秒|s|sec(?:onds?)?)\s*[：:，,\-]?\s*/i);
+    const durationSec = dm ? Number(dm[1]) : null;
+    const body = (dm ? afterHeader.slice(dm[0].length) : afterHeader).trim();
+    // 提示词尾部常有「音效：…」「配乐：…」，不能算进最后一个子分镜
+    const cleanedBody = body
+      .replace(/\n?\s*(?:音效|配乐)\s*[：:][\s\S]*$/, '')
+      .trim();
+    if (!cleanedBody) continue;
+    beats.push({ index: marks[i].index, durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : null, body: cleanedBody });
+  }
+  return beats;
+}
+
+function normalizeBeatMatchText(text) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function subtitleWeight(chunk) {
+  const spoken = Array.from(String(chunk || '')).filter(
+    (ch) => !/[，。！？!?；;：:、\s“”"「」『』…]/.test(ch)
+  );
+  return Math.max(1, spoken.length);
+}
+
+/** 按字数比例把若干字幕片段铺满 [startMs, startMs + durationMs] */
+function distributeSubtitleCues(pieces, startMs, durationMs) {
+  if (!Array.isArray(pieces) || pieces.length === 0) return [];
+  const start = Math.max(0, Number(startMs) || 0);
+  const duration = Math.max(200, Number(durationMs) || 0);
+  const weights = pieces.map(subtitleWeight);
+  const total = weights.reduce((a, b) => a + b, 0);
+  let acc = 0;
+  return pieces.map((text, i) => {
+    const from = start + Math.round((duration * acc) / total);
+    acc += weights[i];
+    const to = start + Math.round((duration * acc) / total);
+    return { startMs: from, endMs: Math.max(from + 1, to), text };
+  });
+}
+
+/**
+ * 把台词句子对应到多拍提示词里的子分镜，再按子分镜的时间段出字幕。
+ * 这样「一个片段里第 2 拍才说话」时，字幕会等到第 2 拍再出现。
+ * 匹配不到任何子分镜时返回 null（调用方回退到整段铺开）。
+ */
+function buildBeatAlignedSubtitleCues({ sentences, beats, startMs, durationMs, maxChars = SUBTITLE_MAX_CHARS }) {
+  if (!sentences.length || !beats.length) return null;
+  const beatNorm = beats.map((b) => normalizeBeatMatchText(b.body));
+  const assigned = new Array(sentences.length).fill(-1);
+  let lastBeat = 0;
+  let matchedCount = 0;
+  for (let i = 0; i < sentences.length; i++) {
+    const n = normalizeBeatMatchText(sentences[i]);
+    if (!n) continue;
+    let found = -1;
+    // 同一句话可能在提示词里出现多次；优先从上一个命中位置往后找
+    for (let b = lastBeat; b < beatNorm.length; b++) {
+      if (beatNorm[b].includes(n)) { found = b; break; }
+    }
+    if (found < 0) {
+      for (let b = 0; b < beatNorm.length; b++) {
+        if (beatNorm[b].includes(n)) { found = b; break; }
+      }
+    }
+    if (found >= 0) {
+      assigned[i] = found;
+      lastBeat = found;
+      matchedCount += 1;
+    }
+  }
+  if (matchedCount === 0) return null;
+  // 没匹配上的句子跟随最近的上一个命中拍；开头未命中的跟随第一个命中拍
+  const firstAssigned = assigned.find((a) => a >= 0);
+  let carry = -1;
+  for (let i = 0; i < assigned.length; i++) {
+    if (assigned[i] >= 0) carry = assigned[i];
+    else if (carry >= 0) assigned[i] = carry;
+  }
+  for (let i = 0; i < assigned.length; i++) {
+    if (assigned[i] < 0) assigned[i] = firstAssigned ?? 0;
+  }
+
+  const actualMs = Math.max(200, Number(durationMs) || 0);
+  const planned = beats.map((b) => (Number(b.durationSec) > 0 ? Number(b.durationSec) : null));
+  const useEqual = planned.some((d) => d == null);
+  const totalPlanned = useEqual ? beats.length : planned.reduce((a, b) => a + b, 0);
+  const beatMs = beats.map((b, i) => (
+    useEqual || !(totalPlanned > 0)
+      ? actualMs / beats.length
+      : (actualMs * planned[i]) / totalPlanned
+  ));
+
+  const groups = new Map();
+  sentences.forEach((sentence, i) => {
+    const b = assigned[i];
+    if (!groups.has(b)) groups.set(b, []);
+    groups.get(b).push(sentence);
+  });
+
+  const cues = [];
+  let cursorMs = Math.max(0, Number(startMs) || 0);
+  for (let b = 0; b < beats.length; b++) {
+    const beatStart = cursorMs;
+    const beatDuration = beatMs[b];
+    cursorMs += beatDuration;
+    const list = groups.get(b);
+    if (!list || list.length === 0) continue;
+    // 同一拍内的短句合并成一条字幕（「背不走？砸！」不应拆成两条一闪而过）
+    let mergedText = '';
+    for (const sentence of list) {
+      if (!mergedText) {
+        mergedText = sentence;
+      } else {
+        const prev = mergedText[mergedText.length - 1] || '';
+        const next = sentence[0] || '';
+        const needSpace = /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next);
+        mergedText += (needSpace ? ' ' : '') + sentence;
+      }
+    }
+    const pieces = splitSubtitleChunks(mergedText, maxChars);
+    cues.push(...distributeSubtitleCues(pieces, beatStart, beatDuration));
+  }
+  return cues;
+}
+
+/**
+ * 一个分镜的字幕：有对白就用对白，没有对白才退回解说旁白。
+ * 多拍片段（提示词里有「分镜1：2秒 / 分镜2：3秒」）会先把台词对到对应子分镜，
+ * 再在该子分镜的时间段内按字数比例铺开；匹配不上时才铺满整个片段。
+ */
+function buildSceneSubtitleCues({ dialogue, narration, universalText, startMs, durationMs, maxChars = SUBTITLE_MAX_CHARS }) {
+  const dialogueSegments = extractDialogueSubtitleSegments(dialogue);
+  if (dialogueSegments.length > 0) {
+    const beats = parseSubShotBeats(universalText);
+    if (beats.length > 0) {
+      const sentences = [];
+      for (const seg of dialogueSegments) sentences.push(...splitSubtitleSentences(seg));
+      const beatCues = buildBeatAlignedSubtitleCues({ sentences, beats, startMs, durationMs, maxChars });
+      if (beatCues) return beatCues;
+    }
+    let pieces = [];
+    for (const seg of dialogueSegments) pieces.push(...splitSubtitleChunks(seg, maxChars));
+    return distributeSubtitleCues(pieces, startMs, durationMs);
+  }
+  return distributeSubtitleCues(splitSubtitleChunks(narration, maxChars), startMs, durationMs);
+}
+
+/** 把分镜的 video_url 映射回本地文件（用于读取片段真实时长，字幕时间轴才能和成片对齐） */
+function resolveSceneLocalPath(videoUrl, storageRoot) {
+  const raw = String(videoUrl || '').trim();
+  if (!raw) return null;
+  try {
+    if (fs.existsSync(raw)) return raw;
+  } catch (_) {}
+  const m = raw.match(/\/static\/(.+?)(?:[?#].*)?$/);
+  if (!m || !storageRoot) return null;
+  let rel = m[1];
+  try {
+    rel = decodeURIComponent(rel);
+  } catch (_) {}
+  const abs = path.join(storageRoot, rel.replace(/\//g, path.sep));
+  try {
+    return fs.existsSync(abs) ? abs : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** 字幕字体：优先系统中文字体，缺失时交给 libass 回退 */
+function getSubtitleFontName() {
+  if (process.platform === 'win32') {
+    const root = process.env.SystemRoot || 'C:\\Windows';
+    const candidates = [
+      ['msyh.ttc', 'Microsoft YaHei'],
+      ['msyhbd.ttc', 'Microsoft YaHei'],
+      ['simhei.ttf', 'SimHei'],
+      ['simsun.ttc', 'SimSun'],
+    ];
+    for (const [file, name] of candidates) {
+      if (fs.existsSync(path.join(root, 'Fonts', file))) return name;
+    }
+    return 'Microsoft YaHei';
+  }
+  if (process.platform === 'darwin') return 'PingFang SC';
+  return 'Noto Sans CJK SC';
+}
+
 function buildAtempoChain(factor) {
   if (!Number.isFinite(factor) || factor <= 0) return null;
   if (Math.abs(factor - 1) < 0.002) return null;
@@ -204,7 +501,8 @@ function getDrawtextFontOption() {
 async function runMergedEpisodePostProcess(db, log, opts) {
   const { mergedAbsPath, storageRoot, scenes, episodeId, mergeOpts = {} } = opts;
   const wantDial = !!mergeOpts.burn_dialogue_audio;
-  const wantNarr = !!mergeOpts.burn_narration_subtitles;
+  // burn_narration_subtitles 现在代表「自动生成字幕」：有对白用对白，没有对白再用解说旁白
+  const wantSubs = !!mergeOpts.burn_narration_subtitles;
   const watermarkText = (mergeOpts.watermark_text && String(mergeOpts.watermark_text).trim())
     ? String(mergeOpts.watermark_text).trim().slice(0, 200)
     : '';
@@ -213,8 +511,20 @@ async function runMergedEpisodePostProcess(db, log, opts) {
     return { ok: false, error: '无效合成参数' };
   }
 
-  const needAudio = wantDial || wantNarr;
-  if (!needAudio && !watermarkText) {
+  const sceneRows = scenes.map((sc) => {
+    try {
+      return db.prepare(
+        'SELECT dialogue, narration, universal_segment_text, audio_local_path, narration_audio_local_path FROM storyboards WHERE id = ? AND deleted_at IS NULL'
+      ).get(Number(sc.scene_id)) || {};
+    } catch (_) {
+      return {};
+    }
+  });
+  const hasNarrationText = sceneRows.some((row) => row.narration && String(row.narration).trim());
+  // 只有确实存在旁白文案时才生成/混入旁白 TTS；否则只烧字幕，保留视频自带音频
+  const wantNarrAudio = wantSubs && hasNarrationText;
+  const needAudio = wantDial || wantNarrAudio;
+  if (!needAudio && !wantSubs && !watermarkText) {
     return { ok: false, error: 'NO_POST_OPTS' };
   }
 
@@ -223,6 +533,13 @@ async function runMergedEpisodePostProcess(db, log, opts) {
     return { ok: false, error: '无法读取合成视频时长' };
   }
 
+  // 成片是按每个片段的真实时长拼接的，字幕/音轨也必须用真实时长，否则会越到后面越不同步
+  const sceneDurations = scenes.map((sc) => {
+    const localPath = resolveSceneLocalPath(sc.video_url, storageRoot);
+    const actual = localPath ? ffprobeDurationSec(localPath) : null;
+    return Math.max(0.2, actual || Number(sc.duration) || 5);
+  });
+
   const tempRoot = path.join(require('os').tmpdir(), 'drama-merged-post', String(episodeId || 0), String(Date.now()));
   fs.mkdirSync(tempRoot, { recursive: true });
   const ttsService = require('./ttsService');
@@ -230,27 +547,41 @@ async function runMergedEpisodePostProcess(db, log, opts) {
   try {
     let alignedAudioPath = null;
     let srtPath = null;
-    let srtLines = [];
+    const srtLines = [];
+    let srtIdx = 1;
+
+    if (wantSubs) {
+      let tMs = 0;
+      for (let i = 0; i < scenes.length; i++) {
+        const row = sceneRows[i] || {};
+        const durMs = Math.round(sceneDurations[i] * 1000);
+        const cues = buildSceneSubtitleCues({
+          dialogue: row.dialogue,
+          narration: row.narration,
+          universalText: row.universal_segment_text,
+          startMs: tMs,
+          durationMs: durMs,
+        });
+        for (const cue of cues) {
+          srtLines.push(
+            String(srtIdx++),
+            `${formatSrtTimestamp(cue.startMs)} --> ${formatSrtTimestamp(cue.endMs)}`,
+            cue.text,
+            ''
+          );
+        }
+        tMs += durMs;
+      }
+    }
 
     if (needAudio) {
-      let tMs = 0;
-      let srtIdx = 1;
       const segmentFiles = [];
 
       for (let i = 0; i < scenes.length; i++) {
-        const sc = scenes[i];
-        const sbId = Number(sc.scene_id);
-        const slotSec = Math.max(0.2, Number(sc.duration) || 5);
-        const row = db.prepare(
-          'SELECT dialogue, narration, audio_local_path, narration_audio_local_path FROM storyboards WHERE id = ? AND deleted_at IS NULL'
-        ).get(sbId);
+        const slotSec = sceneDurations[i];
+        const row = sceneRows[i] || {};
 
         const narrText = (row?.narration && String(row.narration).trim()) ? String(row.narration).trim() : '';
-        if (wantNarr && narrText) {
-          const durMs = Math.round(slotSec * 1000);
-          srtLines.push(String(srtIdx++), `${formatSrtTimestamp(tMs)} --> ${formatSrtTimestamp(tMs + durMs)}`, narrText, '');
-        }
-        tMs += Math.round(slotSec * 1000);
 
         const diaFit = path.join(tempRoot, `dia_fit_${i}.mp3`);
         const narrFit = path.join(tempRoot, `narr_fit_${i}.mp3`);
@@ -268,7 +599,7 @@ async function runMergedEpisodePostProcess(db, log, opts) {
           }
         }
 
-        if (wantNarr) {
+        if (wantNarrAudio) {
           if (!narrText) {
             if (!writeSilenceMp3(slotSec, narrFit, log)) {
               return { ok: false, error: `旁白静音片段失败 #${i}` };
@@ -301,7 +632,7 @@ async function runMergedEpisodePostProcess(db, log, opts) {
           }
         }
 
-        if (wantDial && wantNarr) {
+        if (wantDial && wantNarrAudio) {
           if (!amixTwoTracks(diaFit, narrFit, slotSec, segOut, log)) {
             return { ok: false, error: `对白与旁白混音失败 #${i}` };
           }
@@ -311,7 +642,7 @@ async function runMergedEpisodePostProcess(db, log, opts) {
           } catch (_) {
             return { ok: false, error: `对白片段复制失败 #${i}` };
           }
-        } else if (wantNarr) {
+        } else if (wantNarrAudio) {
           try {
             fs.copyFileSync(narrFit, segOut);
           } catch (_) {
@@ -331,15 +662,23 @@ async function runMergedEpisodePostProcess(db, log, opts) {
       if (!alignAudioToVideoDuration(concatOut, videoDur, alignedAudioPath, log)) {
         return { ok: false, error: '音轨与视频总时长对齐失败' };
       }
-
-      if (wantNarr && srtLines.length > 0) {
-        const baseName = path.basename(mergedAbsPath, path.extname(mergedAbsPath));
-        srtPath = path.join(path.dirname(mergedAbsPath), `${baseName}_narration.srt`);
-        fs.writeFileSync(srtPath, `\uFEFF${srtLines.join('\n')}\n`, 'utf8');
-      }
     }
 
     const baseName = path.basename(mergedAbsPath, path.extname(mergedAbsPath));
+    if (wantSubs && srtLines.length > 0) {
+      srtPath = path.join(path.dirname(mergedAbsPath), `${baseName}_subtitles.srt`);
+      fs.writeFileSync(srtPath, `\uFEFF${srtLines.join('\n')}\n`, 'utf8');
+      log.info('merged post: subtitles generated', {
+        episode_id: episodeId,
+        srt: path.basename(srtPath),
+        cues: srtIdx - 1,
+        audio_replaced: needAudio,
+      });
+    }
+    if (wantSubs && srtLines.length === 0 && !needAudio && !watermarkText) {
+      return { ok: false, error: '没有可生成字幕的对白或旁白文案' };
+    }
+
     const outAbs = path.join(path.dirname(mergedAbsPath), `${baseName}_post.mp4`);
 
     const hasSubs = !!(srtPath && fs.existsSync(srtPath));
@@ -348,7 +687,9 @@ async function runMergedEpisodePostProcess(db, log, opts) {
     const vfParts = [];
     if (hasSubs) {
       const subEsc = escapeFfmpegPath(srtPath);
-      vfParts.push(`subtitles='${subEsc}':charenc=UTF-8`);
+      const fontName = getSubtitleFontName();
+      const subStyle = `FontName=${fontName},FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment=2,MarginV=24`;
+      vfParts.push(`subtitles='${subEsc}':charenc=UTF-8:force_style='${subStyle}'`);
     }
     if (hasWm) {
       const wmFile = path.join(tempRoot, 'watermark.txt');
@@ -385,7 +726,7 @@ async function runMergedEpisodePostProcess(db, log, opts) {
       }
     } else {
       if (!filterComplex) {
-        return { ok: false, error: '内部错误：仅水印但无滤镜链' };
+        return { ok: false, error: '内部错误：缺少字幕/水印滤镜链' };
       }
       const args = ['-y', '-i', mergedAbsPath, '-filter_complex', filterComplex, '-map', '[vout]'];
       if (ffprobeHasAudio(mergedAbsPath)) {
@@ -443,4 +784,10 @@ function ffprobeHasAudio(filePath) {
 module.exports = {
   runMergedEpisodePostProcess,
   ffprobeDurationSec,
+  extractDialogueSubtitleSegments,
+  splitSubtitleSentences,
+  splitSubtitleChunks,
+  parseSubShotBeats,
+  buildBeatAlignedSubtitleCues,
+  buildSceneSubtitleCues,
 };

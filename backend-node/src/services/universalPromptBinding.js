@@ -29,7 +29,13 @@ function slotsToSnapshot(slots) {
 
 function slotsSignature(slots) {
   return (Array.isArray(slots) ? slots : [])
-    .map((s) => `${s.tag || `@图片${s.num || ''}`}|${s.kind || ''}|${s.key || s.refKey || ''}|${s.name || s.summary || ''}`)
+    .map((s) => {
+      const kind = String(s.kind || '');
+      // 「上一镜画面」只是同一 bridge 槽位的语义升级：改摘要不算 @图片N 重排。
+      // 忽略该槽位的名称，旧快照才能继续通过数量/顺序校验。
+      const name = kind === '衔接首帧' ? '' : String(s.name || s.summary || '');
+      return `${s.tag || `@图片${s.num || ''}`}|${kind}|${s.key || s.refKey || ''}|${name}`;
+    })
     .join('\n');
 }
 
@@ -118,6 +124,19 @@ function validateUniversalPromptText(slots, text, savedSnapshot, opts = {}) {
   const tagOf = (s) => s.tag || `@图片${s.num}`;
 
   const refs = [...src.matchAll(/@\s*图\s*片\s*(\d+)/g)].map((m) => Number(m[1]));
+  if (refs.length === 0) {
+    errors.push(
+      `文案没有引用任何 @图片N，但当前有 ${slotList.length} 张参考图槽位（${slotList.map((s) => `${tagOf(s)}=${s.summary}`).join('、')}）。` +
+      '参考图绑定可能被复制/编辑时丢失；请用「复制提示词」的 @图片N 版本，或重新生成/润色后再提交。'
+    );
+  }
+  {
+    const used = new Set(refs);
+    const unused = slotList.filter((s) => !used.has(Number(s.num)));
+    if (unused.length) {
+      warnings.push(`有 ${unused.length} 个参考图槽位未被文案引用：${unused.map((s) => tagOf(s)).join('、')}`);
+    }
+  }
   const maxNum = refs.length ? Math.max(...refs) : 0;
   if (maxNum > slotList.length) {
     errors.push(`文案引用了 @图片${maxNum}，但当前只有 ${slotList.length} 张参考图`);
@@ -164,13 +183,13 @@ function validateUniversalPromptText(slots, text, savedSnapshot, opts = {}) {
     }
   }
 
-  m = src.match(/@\s*图\s*片\s*(\d+)\s*是上一镜[^\n。；;]{0,16}(?:最后|末)一?帧/);
+  m = src.match(/@\s*图\s*片\s*(\d+)\s*是上一镜[^\n。；;]{0,24}(?:画面|(?:最后|末)一?帧)/);
   if (m) {
     const idx = Number(m[1]);
     if (!bridgeSlots.length) {
-      errors.push(`文案把 @图片${idx} 当成上一镜末帧，但当前没有衔接首帧槽位（尾帧衔接未开启或尚未提取末帧）`);
+      errors.push(`文案把 @图片${idx} 当成上一镜画面，但当前没有上一镜画面槽位（参考上一分镜画面未开启，或本镜是第一镜）`);
     } else if (idx !== bridgeSlots[0].num) {
-      errors.push(`文案把 @图片${idx} 当成上一镜末帧，但衔接首帧槽位是 ${tagOf(bridgeSlots[0])}`);
+      errors.push(`文案把 @图片${idx} 当成上一镜画面，但上一镜画面槽位是 ${tagOf(bridgeSlots[0])}`);
     }
   }
 

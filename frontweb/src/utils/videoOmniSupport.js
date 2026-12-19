@@ -84,6 +84,13 @@ export function extractUniversalRefIndexes(text) {
   return Array.from(new Set(idx.filter((n) => Number.isFinite(n) && n > 0))).sort((a, b) => a - b)
 }
 
+/** 是否像「全能片段描述」格式（而不是经典 video_prompt 兜底） */
+export function looksLikeUniversalSegmentText(text) {
+  const s = String(text || '')
+  return /(?:^|\n)\s*画面风格和类型\s*[:：]/.test(s)
+    || /生成一个由以下\s*\d+\s*个分镜组成的视频/.test(s)
+}
+
 /**
  * 校验「全能文案引用的 @图片N」与「实际参考图槽位数量」是否匹配。
  * 不一致时返回错误文案，调用方应直接中止生成（不再静默降级）。
@@ -91,7 +98,24 @@ export function extractUniversalRefIndexes(text) {
 export function checkUniversalRefCount(text, slotCount, slotLabels = null) {
   const indexes = extractUniversalRefIndexes(text)
   const slots = Math.max(0, Number(slotCount) || 0)
-  if (indexes.length === 0) return { ok: true, indexes, slots }
+  if (indexes.length === 0) {
+    // 只有确实是全能片段格式却没有 @图片N 时才拦；经典视频提示词兜底允许不带这组引用
+    if (slots > 0 && looksLikeUniversalSegmentText(text)) {
+      const labels = Array.isArray(slotLabels) ? slotLabels.filter(Boolean) : []
+      const slotLines = labels.length
+        ? labels.map((x, i) => `@图片${i + 1}=${x}`).join('、')
+        : '（参考图槽位信息缺失）'
+      return {
+        ok: false,
+        indexes,
+        slots,
+        error:
+          `全能文案没有引用任何 @图片N，但本次有 ${slots} 张参考图：${slotLines}。\n` +
+          '参考图绑定可能被复制/编辑时丢失；请用编辑区「复制提示词」的 @图片N 版本，或重新生成/润色全能提示词后再生成。',
+      }
+    }
+    return { ok: true, indexes, slots }
+  }
   const maxIndex = indexes[indexes.length - 1]
   if (maxIndex > slots) {
     const missing = indexes.filter((n) => n > slots).map((n) => `@图片${n}`)
@@ -106,7 +130,7 @@ export function checkUniversalRefCount(text, slotCount, slotLabels = null) {
       slots,
       error:
         `全能文案引用了 ${missing.join('、')}，但本次只提交了 ${slots} 张参考图：${slotLines}。\n` +
-        '多出来的编号通常是：①「衔接首帧（上一镜视频末帧）」——要在本镜控制栏把「尾帧衔接」打开，且上一镜已经有视频；' +
+        '多出来的编号通常是：①「上一镜画面（布局参考）」——要在本镜控制栏打开「参考上一分镜画面」，且上一镜已有分镜图或成片；' +
         '② 某个角色/道具图没关联或没上图；③ 参考图数量超过工作流槽位被截断。\n' +
         '补齐对应图片，或把文案里多余的 @图片N 删掉/改成实际编号后再生成。',
     }

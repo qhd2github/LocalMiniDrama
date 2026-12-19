@@ -13,14 +13,15 @@ test('分镜提示词：删掉「固定≤20%」「进阶运镜」，改成一�
   const zh = promptI18n.getStoryboardSystemPrompt({ app: { language: 'zh' }, style: {} });
   assert.doesNotMatch(zh, /20%/, '不应再有固定镜头占比硬指标');
   assert.doesNotMatch(zh, /固定镜头不得超过/, '不应再有固定镜头占比硬指标');
-  assert.match(zh, /一镜一条链/);
-  assert.match(zh, /按画面内容选运镜/);
+  assert.match(zh, /一镜一个动作节拍、一条主运镜/);
+  assert.match(zh, /运镜：默认 static/);
+  assert.match(zh, /准入测试/);
   assert.match(zh, /不跳轴/);
-  assert.match(zh, /9 值之一/);
+  assert.match(zh, /可用：static、push、pull、pan、tilt、tracking、crane_up、crane_dn、orbit/);
   // 默认正文（设置页可编辑的那份）与线上一致
   const def = promptI18n.getDefaultPromptBody('storyboard_system');
   assert.doesNotMatch(def, /20%/);
-  assert.match(def, /一镜一条链/);
+  assert.match(def, /一镜一个动作节拍、一条主运镜/);
 });
 
 test('分镜提示词 EN：不再 dynamic-priority，保留一条链规则', () => {
@@ -31,11 +32,11 @@ test('分镜提示词 EN：不再 dynamic-priority，保留一条链规则', () 
 });
 
 // ── 2. camera_angle 两段式（侧别必填）────────────────────────────────
-test('camera_angle 要求两段式（侧别+俯仰），写不出侧别视为不合格', () => {
+test('camera_angle 要求两段式（侧别+俯仰）', () => {
   const zh = promptI18n.getStoryboardSystemPrompt({ app: { language: 'zh' }, style: {} });
   assert.match(zh, /两段式必填/);
   assert.match(zh, /左侧过肩/);
-  assert.match(zh, /写不出侧别/);
+  assert.match(zh, /俯仰（平视\/仰拍\/俯拍\/虫眼）/);
 });
 
 // ── 3. 侧别解析：左/右/前后能吃准，裸「侧面」与 background 不误判 ────────

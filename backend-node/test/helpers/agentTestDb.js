@@ -65,6 +65,10 @@ function createAgentTestDb() {
       image_url TEXT,
       local_path TEXT,
       video_url TEXT,
+      universal_segment_text TEXT,
+      episode_scene_id INTEGER,
+      shot_group_index INTEGER,
+      shot_group_title TEXT,
       deleted_at TEXT,
       created_at TEXT,
       updated_at TEXT

@@ -1,4 +1,5 @@
 import { parseDramaMetadata } from './canvasLayout'
+import { resolveVideoAspectRatio } from './videoAspect'
 
 export const DEFAULT_PIPELINE = ['image', 'video', 'audio']
 
@@ -64,6 +65,8 @@ export function getDramaGenerationOptions(drama) {
   const meta = parseDramaMetadata(drama?.metadata)
   return {
     aspectRatio: meta.aspect_ratio || '16:9',
+    // 图片/分镜图仍用项目画幅；视频可用独立的视频画幅，空值跟随项目
+    videoAspectRatio: resolveVideoAspectRatio(meta.video_aspect_ratio, meta.aspect_ratio),
     style: meta.style_prompt_en || meta.style_prompt_zh || drama?.style || '',
     videoResolution: meta.video_resolution || '480p',
   }

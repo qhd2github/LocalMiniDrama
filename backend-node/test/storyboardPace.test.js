@@ -30,6 +30,7 @@ test('节奏契约包含硬性规则与镜头数下限', () => {
   assert.match(text, /平均每镜 ≈ 4.5 秒/);
   assert.match(text, /禁止把所有镜头都写成同一个时长/);
   assert.match(text, /同一景别禁止连续出现 2 次/);
+  assert.match(text, /含对白镜/);
   assert.match(text, /≥ 20 个/); // 90s / 4.5s
 });
 
@@ -83,6 +84,13 @@ test('有对白的镜头不拆（避免截断台词）', () => {
   const out = pace.normalizeRhythm(shots, { pace: 'tight' });
   assert.equal(out.splitCount, 0);
   assert.equal(out.shots.length, 1);
+});
+
+test('有对白的镜头超过节奏上限不计入 over-max（对白优先读完）', () => {
+  const report = pace.analyzeRhythm([
+    make(1, 8, '中景', '她攥紧信纸。', '林薇："这句话必须完整说完。"'),
+  ], { maxShotSeconds: 5 });
+  assert.equal(report.over_max_shots, 0);
 });
 
 test('allowSplit=false 只体检不改数据', () => {

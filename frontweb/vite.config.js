@@ -12,6 +12,11 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 3013,
+    watch: {
+      // 编辑器/工具做原子保存时会短暂创建 ".xxx.tmpdir/" 与 "*.tmp"；
+      // Windows 上 Vite 监听这些临时文件会抛 EBUSY 导致 dev server 直接退出，必须忽略。
+      ignored: [/\.tmpdir($|[\\/])/, /\.tmp($|[\\/])/]
+    },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:5679',

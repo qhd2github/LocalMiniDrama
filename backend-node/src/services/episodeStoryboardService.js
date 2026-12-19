@@ -215,6 +215,9 @@ function getStoryboardsForEpisode(db, episodeId) {
       action: r.action,
       result: r.result,
       atmosphere: r.atmosphere,
+      emotion: r.emotion ?? null,
+      emotion_intensity: r.emotion_intensity ?? null,
+      layout_description: r.layout_description ?? null,
       image_prompt: r.image_prompt,
       video_prompt: r.video_prompt,
       shot_type: r.shot_type,
@@ -225,8 +228,12 @@ function getStoryboardsForEpisode(db, episodeId) {
       movement: r.movement,
       segment_index: r.segment_index ?? 0,
       segment_title: r.segment_title ?? null,
+      episode_scene_id: r.episode_scene_id != null ? Number(r.episode_scene_id) : null,
+      shot_group_index: r.shot_group_index != null ? Number(r.shot_group_index) : null,
+      shot_group_title: r.shot_group_title ?? null,
       creation_mode: r.creation_mode === 'universal' ? 'universal' : 'classic',
       link_tail_prev: Number(r.link_tail_prev) === 1 ? 1 : 0,
+      allow_multi_beat: Number(r.allow_multi_beat) === 1 ? 1 : 0,
       universal_segment_text: r.universal_segment_text ?? null,
       characters: (() => {
         if (!r.characters) return [];
@@ -422,6 +429,12 @@ function deriveStoryboardFieldsFromAi(sb, style, videoRatio, opts = {}) {
   const narration = sb.narration ?? '';
   const result = sb.result ?? '';
   const emotion = sb.emotion ?? '';
+  const emotionIntensityRaw = sb.emotion_intensity;
+  const emotionIntensity =
+    emotionIntensityRaw != null && emotionIntensityRaw !== '' && Number.isFinite(Number(emotionIntensityRaw))
+      ? Number(emotionIntensityRaw)
+      : null;
+  const layoutDescription = sb.layout_description != null ? String(sb.layout_description).trim() : '';
   const segmentIndex = sb.segment_index != null ? Number(sb.segment_index) : 0;
   const segmentTitle = sb.segment_title ?? null;
   const lightingStyle = sb.lighting_style ?? null;
@@ -491,6 +504,8 @@ function deriveStoryboardFieldsFromAi(sb, style, videoRatio, opts = {}) {
     narration,
     result,
     emotion,
+    emotionIntensity,
+    layoutDescription,
     segmentIndex,
     segmentTitle,
     lightingStyle,
@@ -514,7 +529,7 @@ function updateStoryboardRowFromDerived(db, existingId, episodeIdNum, d, sb, now
   db.prepare(
     `UPDATE storyboards SET
       scene_id = ?, title = ?, description = ?, location = ?, time = ?, duration = ?,
-      dialogue = ?, narration = ?, action = ?, result = ?, atmosphere = ?,
+      dialogue = ?, narration = ?, action = ?, result = ?, atmosphere = ?, emotion = ?, emotion_intensity = ?, layout_description = ?,
       image_prompt = ?, video_prompt = ?, characters = ?,
       shot_type = ?, angle = ?, angle_h = ?, angle_v = ?, angle_s = ?, movement = ?,
       lighting_style = ?, depth_of_field = ?, segment_index = ?, segment_title = ?,
@@ -533,6 +548,9 @@ function updateStoryboardRowFromDerived(db, existingId, episodeIdNum, d, sb, now
     d.action || null,
     d.result || null,
     sb.atmosphere ?? null,
+    d.emotion || null,
+    d.emotionIntensity,
+    d.layoutDescription || null,
     d.imagePrompt,
     d.videoPrompt,
     d.charactersJson,
@@ -570,17 +588,19 @@ function insertOneStoryboard(db, episodeIdNum, sb, style, videoRatio, now, deriv
   const shotNumber = d.shotNumber;
   try {
     db.prepare(
-      `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, narration, action, result, atmosphere, image_prompt, video_prompt, characters, shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field, segment_index, segment_title, creation_mode, universal_segment_text, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+      `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, narration, action, result, atmosphere, emotion, emotion_intensity, layout_description, image_prompt, video_prompt, characters, shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field, segment_index, segment_title, creation_mode, universal_segment_text, link_tail_prev, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
     ).run(
       episodeIdNum, d.sceneId, shotNumber, d.title || null, d.description,
       sb.location ?? null, sb.time ?? null, sb.duration ?? 5,
       d.dialogue || null, d.narration || null, d.action || null, d.result || null, sb.atmosphere ?? null,
+      d.emotion || null, d.emotionIntensity, d.layoutDescription || null,
       d.imagePrompt, d.videoPrompt, d.charactersJson,
       d.shotType || null, d.angle, d.angleH, d.angleV, d.angleS,
       d.movement || null, d.lightingStyle, d.depthOfField, d.segmentIndex, d.segmentTitle,
       d.creationMode || 'classic',
       d.universalSegmentText != null ? d.universalSegmentText : null,
+      1,
       now, now
     );
     const newId = db.prepare('SELECT last_insert_rowid() as id').get().id;
@@ -715,6 +735,9 @@ function saveStoryboards(db, log, episodeId, storyboards, cfg, styleOverride, sk
           action: refreshed.action,
           result: refreshed.result,
           atmosphere: refreshed.atmosphere,
+          emotion: refreshed.emotion ?? null,
+          emotion_intensity: refreshed.emotion_intensity ?? null,
+          layout_description: refreshed.layout_description ?? null,
           image_prompt: refreshed.image_prompt,
           video_prompt: refreshed.video_prompt,
           shot_type: refreshed.shot_type,
@@ -724,6 +747,7 @@ function saveStoryboards(db, log, episodeId, storyboards, cfg, styleOverride, sk
           segment_title: refreshed.segment_title ?? null,
           creation_mode: refreshed.creation_mode === 'universal' ? 'universal' : 'classic',
           link_tail_prev: Number(refreshed.link_tail_prev) === 1 ? 1 : 0,
+          allow_multi_beat: Number(refreshed.allow_multi_beat) === 1 ? 1 : 0,
           universal_segment_text: refreshed.universal_segment_text ?? null,
           characters: (() => { try { return JSON.parse(refreshed.characters || '[]'); } catch (_) { return []; } })(),
           prop_ids: propIds,
@@ -748,24 +772,26 @@ function saveStoryboards(db, log, episodeId, storyboards, cfg, styleOverride, sk
 
     try {
       db.prepare(
-        `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, narration, action, result, atmosphere, image_prompt, video_prompt, characters, shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field, segment_index, segment_title, creation_mode, universal_segment_text, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+        `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, narration, action, result, atmosphere, emotion, emotion_intensity, layout_description, image_prompt, video_prompt, characters, shot_type, angle, angle_h, angle_v, angle_s, movement, lighting_style, depth_of_field, segment_index, segment_title, creation_mode, universal_segment_text, link_tail_prev, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
       ).run(
         episodeIdNum, d.sceneId, shotNumber, d.title || null, d.description,
         sb.location ?? null, sb.time ?? null, sb.duration ?? 5,
         d.dialogue || null, d.narration || null, d.action || null, d.result || null, sb.atmosphere ?? null,
+        d.emotion || null, d.emotionIntensity, d.layoutDescription || null,
         d.imagePrompt, d.videoPrompt, d.charactersJson,
         d.shotType || null, d.angle, d.angleH, d.angleV, d.angleS,
         d.movement || null, d.lightingStyle, d.depthOfField, d.segmentIndex, d.segmentTitle,
         d.creationMode || 'classic',
         d.universalSegmentText != null ? d.universalSegmentText : null,
+        1,
         now, now
       );
     } catch (e) {
       if ((e.message || '').includes('shot_type') || (e.message || '').includes('angle') || (e.message || '').includes('movement') || (e.message || '').includes('result') || (e.message || '').includes('segment') || (e.message || '').includes('narration')) {
         db.prepare(
-          `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, action, atmosphere, image_prompt, video_prompt, characters, creation_mode, universal_segment_text, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+          `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, action, atmosphere, image_prompt, video_prompt, characters, creation_mode, universal_segment_text, link_tail_prev, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
         ).run(
           episodeIdNum, d.sceneId, shotNumber, d.title || null, d.description,
           sb.location ?? null, sb.time ?? null, sb.duration ?? 5,
@@ -773,6 +799,7 @@ function saveStoryboards(db, log, episodeId, storyboards, cfg, styleOverride, sk
           d.imagePrompt, d.videoPrompt, d.charactersJson,
           d.creationMode || 'classic',
           d.universalSegmentText != null ? d.universalSegmentText : null,
+          1,
           now, now
         );
       } else {
@@ -801,6 +828,9 @@ function saveStoryboards(db, log, episodeId, storyboards, cfg, styleOverride, sk
       action: d.action || null,
       result: d.result || null,
       atmosphere: sb.atmosphere ?? null,
+      emotion: d.emotion || null,
+      emotion_intensity: d.emotionIntensity,
+      layout_description: d.layoutDescription || null,
       image_prompt: d.imagePrompt,
       video_prompt: d.videoPrompt,
       shot_type: d.shotType || null,
@@ -902,6 +932,39 @@ async function processStoryboardGeneration(db, log, cfg, taskId, episodeId, mode
   try {
     taskService.updateTaskStatus(db, taskId, 'processing', 10, '开始生成分镜头...');
     log.info('Processing storyboard generation', { task_id: taskId, episode_id: episodeId });
+
+    // 分批追加：先确认剧本结尾是否已经覆盖。模型在主提示里即使被要求凑满 N 条，
+    // 也容易在剧本写完后继续编戏；已覆盖就直接按 batch_empty 结束，不调用主生成模型。
+    if (appendMode) {
+      let existingRowsForCheck = [];
+      try {
+        existingRowsForCheck = db.prepare(
+          'SELECT storyboard_number, title, action, dialogue FROM storyboards WHERE episode_id = ? AND deleted_at IS NULL ORDER BY storyboard_number ASC'
+        ).all(episodeIdNum);
+      } catch (_) {}
+      const coveredRes = await checkScriptAlreadyCovered(db, log, {
+        scriptContent: batchOpts && batchOpts.scriptContent,
+        existingRows: existingRowsForCheck,
+        model: model || undefined,
+      });
+      if (coveredRes.covered) {
+        log.info('Batch storyboard: script end already covered, skip generation', {
+          task_id: taskId, episode_id: episodeIdNum, existing: existingRowsForCheck.length, reason: coveredRes.reason,
+        });
+        const existingBoards = getStoryboardsForEpisode(db, episodeIdNum);
+        const existingTotal = existingBoards.reduce((sum, sb) => sum + (Number(sb.duration) || 0), 0);
+        taskService.updateTaskResult(db, taskId, {
+          storyboards: existingBoards,
+          total: existingBoards.length,
+          total_duration: existingTotal,
+          duration_minutes: Math.ceil((existingTotal + 59) / 60),
+          batch_empty: true,
+          message: '剧本内容已全部覆盖，没有新的分镜可生成',
+        });
+        return;
+      }
+    }
+
     log.info('Storyboard prompt preview', {
       user_prompt_len: userPrompt ? userPrompt.length : 0,
       system_prompt_len: systemPrompt ? systemPrompt.length : 0,
@@ -1128,11 +1191,12 @@ async function processStoryboardGeneration(db, log, cfg, taskId, episodeId, mode
     try {
       const storyboardPace = require('../utils/storyboardPace');
       const profile = storyboardPace.resolvePaceFromCfg(cfg);
-      const allowSplit = !appendMode && !(streamSavedNums && streamSavedNums.size > 0);
+      const universalMode = universalOmni === true || universalOmni === 1 || String(universalOmni || '').toLowerCase() === 'true';
+      const allowSplit = !universalMode && !appendMode && !(streamSavedNums && streamSavedNums.size > 0);
       const rhythm = storyboardPace.normalizeRhythm(storyboards, {
         pace: profile,
         allowSplit,
-        maxShotSeconds: storyboardPace.resolveMaxShotSeconds(cfg),
+        maxShotSeconds: universalMode ? 15 : storyboardPace.resolveMaxShotSeconds(cfg),
       });
       storyboards = rhythm.shots;
       log.info('[分镜节奏] 体检完成', { task_id: taskId, episode_id: episodeId, allow_split: allowSplit, ...rhythm.report });
@@ -1160,14 +1224,16 @@ async function processStoryboardGeneration(db, log, cfg, taskId, episodeId, mode
 
     taskService.updateTaskStatus(db, taskId, 'processing', 90, '正在更新剧集时长...');
 
-    // 分批追加时 totalDuration 只是本批，需按整集重算
+    // 本批在保存时会对时长做 4–15 秒夹取，且分批追加只写增量；
+    // 任务结果必须以真正落库的整集时长为事实源，不能用解析阶段（未夹取）的 totalDuration。
     let episodeTotalDuration = totalDuration;
-    if (appendMode) {
-      try {
-        episodeTotalDuration = getStoryboardsForEpisode(db, episodeIdNum)
-          .reduce((sum, sb) => sum + (Number(sb.duration) || 0), 0);
-      } catch (_) {}
-    }
+    try {
+      const storedBoards = getStoryboardsForEpisode(db, episodeIdNum);
+      if (storedBoards.length > 0) {
+        episodeTotalDuration = storedBoards.reduce((sum, sb) => sum + (Number(sb.duration) || 0), 0);
+      }
+    } catch (_) {}
+    const batchTotalDuration = saved.reduce((sum, sb) => sum + (Number(sb.duration) || 0), 0);
     const durationMinutes = Math.ceil((episodeTotalDuration + 59) / 60);
     db.prepare('UPDATE episodes SET duration = ?, updated_at = ? WHERE id = ?').run(durationMinutes, new Date().toISOString(), Number(episodeId));
     log.info('Episode duration updated', { episode_id: episodeId, duration_seconds: episodeTotalDuration, duration_minutes: durationMinutes });
@@ -1176,7 +1242,7 @@ async function processStoryboardGeneration(db, log, cfg, taskId, episodeId, mode
       storyboards: saved,
       total: saved.length,
       total_duration: episodeTotalDuration,
-      batch_total_duration: totalDuration,
+      batch_total_duration: batchTotalDuration,
       duration_minutes: durationMinutes,
       truncated: parseMeta.truncated || false,
       batch_appended: appendMode ? saved.length : 0,
@@ -1242,8 +1308,8 @@ function extractCameraLanding(text) {
   return last.slice(-30);
 }
 
-/** 分批追加的提示词块：已有分镜摘要 + 本批约束（只写接下来的 N 条） */
-function buildBatchContinueBlock({ rows, batchN, appendFrom, includeNarration }) {
+/** 分批追加的提示词块：已有分镜摘要 + 本批约束（最多写接下来的 N 条，剧本写完就停） */
+function buildBatchContinueBlock({ rows, batchN, appendFrom, includeNarration, scriptTail }) {
   const n = Math.max(0, Math.floor(Number(batchN) || 0));
   if (n <= 0) return '';
   const list = Array.isArray(rows) ? rows : [];
@@ -1268,9 +1334,16 @@ function buildBatchContinueBlock({ rows, batchN, appendFrom, includeNarration })
       ? [`EXISTING_STORYBOARDS（本集已生成 ${list.length} 条，按时间线覆盖剧本到这里）:`, ...tail].join('\n')
       : 'EXISTING_STORYBOARDS: (本集还没有分镜，从剧本开头开始)',
     '',
+    'SCRIPT_TAIL（剧本最后内容，仅用于判断是否已写到结尾，不是额外剧情）:',
+    String(scriptTail || '').trim(),
+    '',
     'BATCH_CONTINUE（最高优先级）:',
-    `- 只输出接下来的 ${n} 条分镜，不多不少。`,
-    `- 镜号从 ${from + 1} 开始，连续递增到 ${from + n}（storyboard_number 字段）。`,
+    `- 最多输出接下来的 ${n} 条分镜。${n} 是上限不是目标：剩余剧本不足 ${n} 条就少写，绝不凑数。`,
+    `- 镜号从 ${from + 1} 开始连续递增（storyboard_number 字段）；只编实际写出的条数。`,
+    `- 若剧本的所有事件/对白都已被 EXISTING_STORYBOARDS（含更早的镜头）覆盖，或剩余内容不足以写成新镜头，必须直接输出空数组 []（不要凑满 ${n} 条、不要续写或重复）。`,
+    '- 只允许改写剧本中真正写出的内容：禁止编造剧本里没有的台词、动作、角色、后续剧情；不要在原文之外自行接戏。',
+    '- 判断是否已写到结尾：如果 EXISTING_STORYBOARDS 的最后动作/台词已经到达或越过 SCRIPT_TAIL 里的事件，本批就是 []。',
+    '- 以剧本原文为准，EXISTING_STORYBOARDS 只用来确认进度：若已有分镜本身已经越过剧本结尾（存在剧本没有的剧情），也直接输出 []，不要沿着已有分镜继续编。',
     '- 从 EXISTING_STORYBOARDS 最后一个动作之后继续写，禁止重复已有动作/台词/剧情；同一场戏可以继续展开，但不要重写已发生的事。',
     last
       ? `- 本批从第 ${curSegNo} 幕${curSegTitle ? `「${curSegTitle}」` : ''}里最后一条动作之后继续（先留在这一幕）。`
@@ -1288,18 +1361,114 @@ function buildBatchContinueBlock({ rows, batchN, appendFrom, includeNarration })
       ? '- 本批第 1 条：起幅接 PREV_SHOT_ANCHOR.landing，侧别与 angle_h 同侧（或构成正打/反打配对），不要重新取景。'
       : '',
 
-    '- 粒度：同一场景内**每个独立动作、每句对白各自单独成镜**（一动作一镜头），不要用一句话概括整段戏。',
-    `- 不许跨幕求快：这一幕在剧本里还没写到换场的节点，就不要开新幕；${n} 条不足以写完这一幕时，本批只写这一幕，下一批接着写。`,
+    '- 粒度：同一场景内**每个独立动作、每句对白各自单独成镜**（一动作一镜头），不要用一句话概括整段戏；只拆剧本原有的动作与对白，不要为了凑镜数新增动作。',
+    `- 不许跨幕求快：这一幕在剧本里还没写到换场的节点，就不要开新幕；${n} 条不足以写完这一幕（且这一幕在剧本里还有未覆盖内容）时，本批只写这一幕，下一批接着写。`,
     '- 新开一幕（segment_index +1）时该幕至少给 2–3 条分镜，禁止 1 条就跳到下一幕。',
     '- 剧情完整优先：严禁用「若干日后」「另一边」「切至」之类跳跃略过中间剧情；剧本这一段的事件与对白都要落成分镜。',
-    `- 这 ${n} 条若只能推进一小段剧情属于正常，不要为了凑条数压缩剧情。`,
+    `- 不足 ${n} 条属于正常：宁可少于 ${n} 条，也绝不能为凑条数压缩、拖长或编造剧情。`,
     '- 若剧本内容已全部覆盖、没有新剧情可写，输出空数组 []（不要硬凑、不要重复已有镜头）。',
     `- 每条仍按系统规则填齐字段${includeNarration ? '（含 narration）' : ''}；本批是追加，不是重写全片。`,
   ].join('\n');
 }
 
+/**
+ * 分批追加前的硬校验：用轻量文本判断「已生成分镜是否已把剧本写到结尾」。
+ * 主生成提示里即使要求凑满 N 条，模型也容易在剧本写完后继续编戏；这里在追加前先确认，
+ * 已覆盖就直接返回 batch_empty，不再调用主生成模型。
+ * @returns {Promise<{covered:boolean, reason?:string, skipped?:boolean, error?:string}>}
+ */
+async function checkScriptAlreadyCovered(db, log, { scriptContent, existingRows, model }) {
+  const script = String(scriptContent || '').trim();
+  const rows = Array.isArray(existingRows) ? existingRows : [];
+  if (!script || rows.length === 0) return { covered: false, skipped: true };
+  try {
+    const lines = rows.slice(-80).map((r) => {
+      const act = String(r.action || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const dia = String(r.dialogue || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const ttl = String(r.title || '').trim();
+      return `#${r.storyboard_number}${ttl ? ` ${ttl}` : ''}｜动作：${act}${dia ? `｜台词：${dia}` : ''}`;
+    });
+    const system = '你是短剧分镜进度校对员。你的唯一任务是判断“已生成分镜”是否已经把剧本写到结尾。只输出严格 JSON，不要输出其它文字。';
+    const user = [
+      'TASK: 对比【剧本原文】与【已生成分镜】，判断剧本的结尾是否已经被已生成分镜覆盖。',
+      '判断规则：',
+      '- 允许同义改写，不要求逐字一致。',
+      '- 只要已生成分镜中已经出现剧本最后的事件、最后一句台词或结尾画面（或已写到结尾之后），covered=true。',
+      '- 已生成分镜里多出来的、剧本没有的剧情不代表未覆盖，一律以剧本原文为准。',
+      '- 若剧本最后的事件/结尾在已生成分镜里还没有出现（还有剧本内容没写到），covered=false。',
+      '- 只做判断，不要续写或创作新分镜。',
+      '',
+      '【剧本原文】',
+      script,
+      '',
+      '【已生成分镜（按时间顺序，最多最近 80 条）】',
+      lines.join('\n'),
+      '',
+      '输出 JSON：{"covered":true 或 false,"reason":"一句话理由"}',
+    ].join('\n');
+    const raw = await aiClient.generateText(db, log, 'text', user, system, {
+      scene_key: 'storyboard_extraction',
+      model: model || undefined,
+      temperature: 0,
+      max_tokens: 400,
+    });
+    let parsed = null;
+    try {
+      parsed = safeParseAIJSON(String(raw || ''), null, log, {});
+    } catch (_) {}
+    if (Array.isArray(parsed)) parsed = parsed[0] || {};
+    const covered = !!(parsed && (parsed.covered === true || parsed.covered === 'true'));
+    return { covered, reason: String((parsed && parsed.reason) || '').trim() };
+  } catch (e) {
+    log.warn('[分镜分批] 剧本覆盖校验失败，继续按原流程生成', { error: e.message });
+    return { covered: false, skipped: true, error: e.message };
+  }
+}
+
+/**
+ * 剧本末尾的「钩子类型：身份」是扩写阶段的元信息，不属于拍摄内容。
+ * 分镜提示词不应把它当成对白/画面指令；仅在送给模型前剥离，不改库里的剧本。
+ */
+function stripStoryboardMeta(script) {
+  return String(script || '')
+    .split(/\r?\n/)
+    .filter((line) => !/^(?:钩子类型|Hook\s*type|Hook)\s*[：:]/i.test(line.trim()))
+    .join('\n')
+    .trim();
+}
+
+/**
+ * 分镜生成可用的场景：只取当前集 + 未绑定集的共享场景。
+ * 已软删的集、其它集的同名旧场景不得进入候选，否则 AI 会选到错误的环境参考。
+ */
+function listStoryboardScenes(db, dramaId, episodeId) {
+  return db.prepare(
+    `SELECT id, location, time FROM scenes
+     WHERE drama_id = ? AND deleted_at IS NULL AND (episode_id = ? OR episode_id IS NULL)
+     ORDER BY CASE WHEN episode_id = ? THEN 0 ELSE 1 END, location ASC, time ASC`
+  ).all(Number(dramaId), Number(episodeId), Number(episodeId));
+}
+
 function generateStoryboard(db, log, episodeId, model, style, storyboardCount, videoDuration, aspectRatio, includeNarration, universalOmni, batchSize = 0) {
   let cfg = loadConfig(); // let：稍后会注入 __storyboardPace
+  // 全局分镜节奏必须在组装用户提示词之前注入，否则提示词用默认档位、后处理用设置值。
+  try {
+    const paceName = require('./settingsService').getGlobalSetting(
+      db,
+      'storyboard_pace',
+      cfg?.storyboard?.pace || 'tight'
+    );
+    const maxShot = require('./settingsService').getGlobalSetting(
+      db,
+      'storyboard_max_shot_seconds',
+      cfg?.storyboard?.max_shot_seconds || 5
+    );
+    cfg = { ...cfg, __storyboardPace: paceName, __storyboardMaxShot: Number(maxShot) || 5 };
+  } catch (_) {}
+  const wantUniversalOmni =
+    universalOmni === true ||
+    universalOmni === 1 ||
+    String(universalOmni || '').toLowerCase() === 'true';
   const episode = db.prepare(
     'SELECT id, script_content, description, drama_id FROM episodes WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(episodeId));
@@ -1349,6 +1518,7 @@ function generateStoryboard(db, log, episodeId, model, style, storyboardCount, v
   if (!scriptContent) {
     throw new Error('剧本内容为空，请先生成剧集内容');
   }
+  scriptContent = stripStoryboardMeta(scriptContent);
 
   // ── 分批追加（每次 N 条）─────────────────────────────────────────────
   // 长剧本一次性生成容易超长截断/质量下滑；batchSize>0 时只生成接下来的 N 条并追加到已有分镜之后。
@@ -1376,9 +1546,9 @@ function generateStoryboard(db, log, episodeId, model, style, storyboardCount, v
     characterList = '[' + characters.map((c) => `{"id": ${c.id}, "name": "${(c.name || '').replace(/"/g, '\\"')}"}`).join(', ') + ']';
   }
 
-  const scenes = db.prepare(
-    'SELECT id, location, time FROM scenes WHERE drama_id = ? AND deleted_at IS NULL ORDER BY location ASC, time ASC'
-  ).all(episode.drama_id);
+  // 只给分镜 AI 当前集的场景（+ 未绑定集的共享场景），不能把已删集/其它集的旧场景塞进来；
+  // 否则模型会选中别的集（甚至已软删集）里名字更像的场景，导致 @图片1 环境参考错位。
+  const scenes = listStoryboardScenes(db, episode.drama_id, episodeId);
   let sceneList = '无场景';
   if (scenes.length > 0) {
     sceneList = '[' + scenes.map((s) => `{"id": ${s.id}, "location": "${(s.location || '').replace(/"/g, '\\"')}", "time": "${(s.time || '').replace(/"/g, '\\"')}"}`).join(', ') + ']';
@@ -1416,14 +1586,21 @@ function generateStoryboard(db, log, episodeId, model, style, storyboardCount, v
   // 每镜时长：由内容自估（不按项目固定「每段秒数」也不按总时长÷镜数机械凑）
   if (promptCount || videoDuration) {
     const isEn = promptI18n.isEnglish(cfg);
+    const maxShotHint = require('../utils/storyboardPace').resolveMaxShotSeconds(cfg);
     const totalHint =
       videoDuration && Number(videoDuration) > 0 ? `总时长约 ${Number(videoDuration)} 秒` : '无总时长约束';
     if (isEn) {
-      extraConstraint += `
-Each shot's "duration" must be estimated from its own content (dialogue length + action complexity + emotional beat), not from a fixed per-shot target: use 4-15 seconds, integer; short reaction beats may be 4-5s, richer action/dialogue 8-15s. (${totalHint}, ${promptCount || 'auto'} shots — planning hints only.)`;
+      extraConstraint += wantUniversalOmni
+        ? `
+Each shot's "duration" is 4-15 seconds, estimated from its own content. In UNIVERSAL OMNI mode each shot may contain 1-8 beats; the beats' durations must sum exactly to the shot's duration; every dialogue beat must be long enough to finish its line at ~4.5 chars/sec. Never drop dialogue, merge independent actions or squeeze two actions into one beat. (${totalHint}, target ${promptCount || 'auto'} shots — planning hints only.)`
+        : `
+Each shot's "duration" must be estimated from its own content (dialogue length + action complexity + emotional beat), not from a fixed per-shot target: integer 4-15 seconds. Action-only shots obey the pacing cap (${maxShotHint}s); dialogue shots must be long enough to finish their lines at ~4.5 chars/sec (up to 15s). Never compress, merge or drop dialogue just to hit a shot count or total duration. (${totalHint}, target ${promptCount || 'auto'} shots — planning hints only.)`;
     } else {
-      extraConstraint += `
-每个镜头的 **duration 按该镜内容自估**（对白字数 + 动作复杂度 + 情绪节拍），不要按固定「每段秒数」、也不要机械凑「总时长÷镜数」：取值 4–15 秒整数；短反应镜头 4–5 秒，动作/对白丰富的可到 8–15 秒。（${totalHint}、约 ${promptCount || '自动'} 个镜头，仅作整体规划参考。）`;
+      extraConstraint += wantUniversalOmni
+        ? `
+每个镜头的 **duration** 按内容取 4–15 秒整数（对白字数 + 动作复杂度 + 情绪节拍）。全能模式下每个镜头可包含 1–8 个 beat，各 beat 的标注时长相加必须恰好等于本镜 duration；每个含对白 beat 按 4.5 字/秒保证读完台词；不要把两个独立动作塞进一个 beat，也不要为了凑镜数或总时长删减台词、打乱 beat。（${totalHint}、目标约 ${promptCount || '自动'} 个镜头，仅作整体规划参考。）`
+        : `
+每个镜头的 **duration 按该镜内容自估**（对白字数 + 动作复杂度 + 情绪节拍），不要按固定「每段秒数」、也不要机械凑「总时长÷镜数」：取值 4–15 秒整数；无对白动作镜遵守节奏上限（${maxShotHint} 秒），含对白镜按 4.5 字/秒保证读完台词（最长 15 秒）。不要为了凑镜数或总时长压缩、合并或删减对白。（${totalHint}、目标约 ${promptCount || '自动'} 个镜头，仅作整体规划参考。）`;
     }
   }
 
@@ -1441,14 +1618,20 @@ Each shot's "duration" must be estimated from its own content (dialogue length +
   const propListLabel = promptI18n.formatUserPrompt(cfg, 'prop_list_label');
   const propConstraint = promptI18n.formatUserPrompt(cfg, 'prop_constraint');
   // 每镜时长已改为按内容自估，不再把项目「每段秒数」注入为单镜目标
-  const suffix = promptI18n.getStoryboardUserPromptSuffix(cfg, null);
+  const suffix = promptI18n.getStoryboardUserPromptSuffix(cfg, null, { universalOmni: wantUniversalOmni });
 
   let userPrompt =
     `${scriptLabel}\n${scriptContent}\n\n${taskLabel}\n${taskInstruction}${extraConstraint}\n\n${charListLabel}\n${characterList}\n\n${charConstraint}\n\n${sceneListLabel}\n${sceneList}\n\n${sceneConstraint}\n\n${propListLabel}\n${propList}\n\n${propConstraint}\n\n${suffix}`;
 
   // 分批追加：本批的条数拼接进提示词（故事板数量约束已在上面按 batchN 覆盖）
   if (batchN > 0) {
-    userPrompt += buildBatchContinueBlock({ rows: batchExistingRows, batchN, appendFrom, includeNarration });
+    userPrompt += buildBatchContinueBlock({
+      rows: batchExistingRows,
+      batchN,
+      appendFrom,
+      includeNarration,
+      scriptTail: scriptContent.slice(-400),
+    });
   }
 
   const wantNarration = includeNarration === true || includeNarration === 1 || String(includeNarration).toLowerCase() === 'true';
@@ -1456,22 +1639,7 @@ Each shot's "duration" must be estimated from its own content (dialogue length +
     userPrompt += promptI18n.getStoryboardNarrationExtraInstructions(cfg);
   }
 
-  // 全局「分镜节奏档位」（设置页 / config.yaml）→ 注入 cfg，供提示词契约与节奏体检共用
-  try {
-    const paceName = require('./settingsService').getGlobalSetting(
-      db,
-      'storyboard_pace',
-      cfg?.storyboard?.pace || 'tight'
-    );
-    const maxShot = require('./settingsService').getGlobalSetting(
-      db,
-      'storyboard_max_shot_seconds',
-      cfg?.storyboard?.max_shot_seconds || 5
-    );
-    cfg = { ...cfg, __storyboardPace: paceName, __storyboardMaxShot: Number(maxShot) || 5 };
-  } catch (_) {}
-
-  let systemPrompt = promptI18n.getStoryboardSystemPrompt(cfg);
+  let systemPrompt = promptI18n.getStoryboardSystemPrompt(cfg, { universalOmni: wantUniversalOmni });
 
   // 当用户指定了分镜数量时，在系统提示词后追加最高优先级覆盖指令，
   // 使"目标数量"优先于默认的"一动作一镜头、禁止合并"原则
@@ -1481,39 +1649,22 @@ Each shot's "duration" must be estimated from its own content (dialogue length +
       systemPrompt += `
 
 [HIGHEST PRIORITY — BATCH CONTINUATION (do NOT rewrite the whole episode)]
-This request is ONE batch: write only the next ${batchN} shots that continue right after the shots listed in EXISTING_STORYBOARDS.
+This request is ONE batch: write at most ${batchN} NEW shots that continue right after the shots listed in EXISTING_STORYBOARDS. ${batchN} is an upper bound, NOT a target: if the script has fewer shots left (or none), write fewer or output [].
+- NEVER invent events, actions, dialogue or characters that are not in the script. If the script's ending is already covered by EXISTING_STORYBOARDS, output [].
 - The "one action = one shot, no merging" rule STILL APPLIES: never merge, skip or summarise plot just to hit ${batchN} shots.
 - Never jump forward in time/space with lines like "days later", "meanwhile", "cut to ..." to skip the middle of the script.
-- Every event and line of dialogue in the covered stretch of the script must become a shot; if ${batchN} shots only move the story a little, that is correct — the next batch continues.`;
+- Every event and line of dialogue in the covered stretch of the script must become a shot; NEVER stretch, pad or fabricate content to reach ${batchN} shots.`;
     } else {
       systemPrompt += `
 
 【最高优先级——分批续写（不是重写全片）】
-本次只写「接在 EXISTING_STORYBOARDS 之后」的 ${batchN} 条分镜。
+本次最多只写「接在 EXISTING_STORYBOARDS 之后」的 ${batchN} 条新分镜。${batchN} 是上限不是指标：剧本剩余内容不足则少写，写完则输出空数组 []。
+- 严禁编造剧本原文没有的台词、动作、角色或后续剧情；如果剧本已在 EXISTING_STORYBOARDS 写到结尾，本批输出 []。
 - 「一动作一镜头、禁止合并」原则照常生效：严禁为了凑够 ${batchN} 条而合并、跳过或概括剧情。
 - 严禁用「若干日后」「转眼到了…」「另一边，…」「切至…」这类时间/空间跳跃去略过中间剧情。
-- 剧本这一段里的事件与对白都必须落成分镜；这 ${batchN} 条只能推进一小段剧情也没关系，剩下的下一批继续写。`;
+- 剧本这一段里的事件与对白都必须落成分镜；绝不允许为了凑满 ${batchN} 条而注水、拖长或编造剧情。`;
     }
   }
-  if (promptCount && Number(promptCount) > 0) {
-    const targetCount = Number(promptCount);
-    const isEn = systemPrompt.includes('[Role]');
-    if (isEn) {
-      systemPrompt += `\n\n[HIGHEST PRIORITY — USER SPECIFIED COUNT]
-The user requires exactly ${targetCount} shots (±10% tolerance is acceptable).
-This requirement OVERRIDES the "one action = one shot, no merging" rule above.
-You MUST merge related consecutive actions into fewer shots OR split key moments into more shots to reach this target.
-Do NOT produce a shot count far from ${targetCount} under any circumstance.`;
-    } else {
-      systemPrompt += `\n\n【最高优先级——用户指定分镜数量】
-用户要求生成恰好 ${targetCount} 个分镜（允许 ±10% 的偏差，即 ${Math.floor(targetCount * 0.9)}~${Math.ceil(targetCount * 1.1)} 个均可接受）。
-此要求优先级高于上述所有原则，包括"一动作一镜头、禁止合并"的规则。
-- 若动作较多、自然拆分超过目标数量，请将相关联的连续小动作合并为一个镜头
-- 若动作较少、自然拆分不足目标数量，请将重要场景或情绪转折拆分为多个镜头
-- 严禁生成数量与 ${targetCount} 相差悬殊的分镜方案`;
-    }
-  }
-
   if (wantNarration) {
     const isEn = systemPrompt.includes('[Role]');
     if (isEn) {
@@ -1525,10 +1676,6 @@ The user enabled narrator voice-over for the whole episode. Every shot object MU
     }
   }
 
-  const wantUniversalOmni =
-    universalOmni === true ||
-    universalOmni === 1 ||
-    String(universalOmni || '').toLowerCase() === 'true';
   if (wantUniversalOmni) {
     systemPrompt += promptI18n.getStoryboardUniversalOmniModeSuffix(cfg);
   }
@@ -1566,7 +1713,7 @@ The user enabled narrator voice-over for the whole episode. Every shot object MU
       wantNarration,
       wantUniversalOmni,
       clipSec,
-      { batchSize: batchN, appendFrom }
+      { batchSize: batchN, appendFrom, scriptContent }
     );
   });
 
@@ -1784,8 +1931,8 @@ function persistSplitStoryboardRow(db, episodeId, storyboardNumber, baseRow, pla
       location, time, duration, dialogue, narration, action, result, atmosphere,
       image_prompt, characters, shot_type, angle, angle_h, angle_v, angle_s,
       movement, lighting_style, depth_of_field, segment_index, segment_title,
-      creation_mode, universal_segment_text, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+      creation_mode, universal_segment_text, link_tail_prev, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
   ).run(
     episodeId,
     baseRow.scene_id ?? null,
@@ -1815,6 +1962,7 @@ function persistSplitStoryboardRow(db, episodeId, storyboardNumber, baseRow, pla
     baseRow.segment_title ?? null,
     baseRow.creation_mode === 'universal' ? 'universal' : 'classic',
     null,
+    1,
     now,
     now
   );
@@ -1904,8 +2052,10 @@ module.exports = {
   dedupeStoryboardRowsByNumber,
   getStoryboardsForEpisode,
   generateStoryboard,
+  listStoryboardScenes,
   applyBatchNumbering,
   buildBatchContinueBlock,
+  checkScriptAlreadyCovered,
   extractCameraLanding,
   /** 与分镜入库时一致的「视频提示词」拼装（供经典模式润色等复用） */
   composeStoryboardVideoPrompt: generateVideoPrompt,
@@ -1914,6 +2064,8 @@ module.exports = {
   deriveStoryboardFieldsFromAi,
   /** 批量入库（与后台任务同一 deriveOpts 通道，供测试与复用） */
   saveStoryboards,
+  /** 分镜提示词前清理剧本元信息（如“钩子类型：”） */
+  stripStoryboardMeta,
   rebuildVideoPromptForStoryboard,
   splitStoryboardByAudio,
 };

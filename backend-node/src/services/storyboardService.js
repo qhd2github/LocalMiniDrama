@@ -1,4 +1,5 @@
 // 分镜：create, update, delete；帧提示词 get/save
+const sceneDefaults = require('../utils/storyboardSceneDefaults');
 
 /**
  * 将分镜勾选的角色（dramas.characters 表 id）同步到 storyboard_characters（角色库 id），
@@ -59,9 +60,17 @@ function createStoryboard(db, log, req) {
   const now = new Date().toISOString();
   const episodeId = Number(req.episode_id);
   const num = Number(req.storyboard_number ?? 0) || 0;
+  // 新分镜默认参考上一分镜画面；场次第一镜在插入后单独改为默认关闭。
+  const hasExplicitLink = req.link_tail_prev !== undefined && req.link_tail_prev !== null;
+  const linkTailPrev = !hasExplicitLink
+    ? 1
+    : (Number(req.link_tail_prev) === 1 ? 1 : 0);
+  const groupIndex = req.shot_group_index != null && Number.isFinite(Number(req.shot_group_index))
+    ? Number(req.shot_group_index)
+    : null;
   const info = db.prepare(
-    `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, action, result, atmosphere, image_prompt, video_prompt, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    `INSERT INTO storyboards (episode_id, scene_id, storyboard_number, title, description, location, time, duration, dialogue, action, result, atmosphere, image_prompt, video_prompt, episode_scene_id, shot_group_index, shot_group_title, link_tail_prev, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
   ).run(
     episodeId,
     req.scene_id ?? null,
@@ -77,9 +86,16 @@ function createStoryboard(db, log, req) {
     req.atmosphere ?? null,
     req.image_prompt ?? null,
     req.video_prompt ?? null,
+    req.episode_scene_id != null ? Number(req.episode_scene_id) : null,
+    groupIndex,
+    req.shot_group_title ?? null,
+    linkTailPrev,
     now,
     now
   );
+  if (!hasExplicitLink && req.episode_scene_id != null) {
+    sceneDefaults.applySceneFirstLinkDefaultForRow(db, info.lastInsertRowid, now);
+  }
   log.info('Storyboard created', { id: info.lastInsertRowid, episode_id: episodeId });
   return getStoryboardById(db, info.lastInsertRowid);
 }
@@ -87,7 +103,7 @@ function createStoryboard(db, log, req) {
 function updateStoryboard(db, log, id, req) {
   const row = db.prepare('SELECT id, universal_segment_text FROM storyboards WHERE id = ? AND deleted_at IS NULL').get(Number(id));
   if (!row) return null;
-  const allowed = ['title', 'description', 'location', 'time', 'duration', 'dialogue', 'narration', 'action', 'result', 'atmosphere', 'image_prompt', 'polished_prompt', 'video_prompt', 'scene_id', 'characters', 'composed_image', 'image_url', 'local_path', 'main_panel_idx', 'video_url', 'audio_local_path', 'narration_audio_local_path', 'status', 'shot_type', 'angle', 'angle_h', 'angle_v', 'angle_s', 'movement', 'segment_index', 'segment_title', 'creation_mode', 'universal_segment_text', 'layout_description', 'h3_prompt_override', 'first_frame_image_id', 'last_frame_image_id', 'last_frame_image_url', 'last_frame_local_path', 'link_tail_prev'];
+  const allowed = ['title', 'description', 'location', 'time', 'duration', 'dialogue', 'narration', 'action', 'result', 'atmosphere', 'image_prompt', 'polished_prompt', 'video_prompt', 'scene_id', 'characters', 'composed_image', 'image_url', 'local_path', 'main_panel_idx', 'video_url', 'audio_local_path', 'narration_audio_local_path', 'status', 'shot_type', 'angle', 'angle_h', 'angle_v', 'angle_s', 'movement', 'segment_index', 'segment_title', 'episode_scene_id', 'shot_group_index', 'shot_group_title', 'creation_mode', 'universal_segment_text', 'layout_description', 'h3_prompt_override', 'first_frame_image_id', 'last_frame_image_id', 'last_frame_image_url', 'last_frame_local_path', 'link_tail_prev', 'allow_multi_beat'];
   const updates = [];
   const params = [];
   // 前端可能传 character_ids，与 characters 统一：存为 JSON 字符串
@@ -128,6 +144,14 @@ function updateStoryboard(db, log, id, req) {
     const ins = db.prepare('INSERT OR IGNORE INTO storyboard_props (storyboard_id, prop_id) VALUES (?, ?)');
     for (const pid of propIds) ins.run(Number(id), Number(pid));
   }
+  // 把镜头挂到场次时，如果它成为该场次第一镜，则默认关闭参考上一分镜画面；
+  // 显式同时传 link_tail_prev 时尊重调用方。
+  if (
+    Object.prototype.hasOwnProperty.call(req || {}, 'episode_scene_id')
+    && !Object.prototype.hasOwnProperty.call(req || {}, 'link_tail_prev')
+  ) {
+    sceneDefaults.applySceneFirstLinkDefaultForRow(db, id, new Date().toISOString());
+  }
   // 手工改写全能文案后，按当前参考槽位刷新快照；清空文案则清除快照
   if (Object.prototype.hasOwnProperty.call(req || {}, 'universal_segment_text')) {
     try {
@@ -167,8 +191,23 @@ function updateStoryboard(db, log, id, req) {
 
 function deleteStoryboard(db, log, id) {
   const now = new Date().toISOString();
+  let wasSceneFirst = false;
+  let deletedSceneId = null;
+  try {
+    const row = db.prepare(
+      'SELECT episode_scene_id FROM storyboards WHERE id = ? AND deleted_at IS NULL'
+    ).get(Number(id));
+    if (row && row.episode_scene_id != null) {
+      deletedSceneId = row.episode_scene_id;
+      const first = sceneDefaults.getFirstStoryboardOfScene(db, deletedSceneId);
+      wasSceneFirst = !!(first && Number(first.id) === Number(id));
+    }
+  } catch (_) {}
   const result = db.prepare('UPDATE storyboards SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(now, Number(id));
   if (result.changes === 0) return false;
+  if (wasSceneFirst) {
+    sceneDefaults.resetSceneFirstLinkAfterDelete(db, deletedSceneId, now);
+  }
   log.info('Storyboard deleted', { id });
   return true;
 }
@@ -202,6 +241,8 @@ function getStoryboardById(db, id) {
     action: r.action,
     result: r.result ?? null,
     atmosphere: r.atmosphere,
+    emotion: r.emotion ?? null,
+    emotion_intensity: r.emotion_intensity ?? null,
     image_prompt: r.image_prompt,
     polished_prompt: r.polished_prompt ?? null,
     video_prompt: r.video_prompt,
@@ -213,8 +254,12 @@ function getStoryboardById(db, id) {
     movement: r.movement,
     segment_index: r.segment_index ?? 0,
     segment_title: r.segment_title ?? null,
+    episode_scene_id: r.episode_scene_id != null ? Number(r.episode_scene_id) : null,
+    shot_group_index: r.shot_group_index != null ? Number(r.shot_group_index) : null,
+    shot_group_title: r.shot_group_title ?? null,
     creation_mode: r.creation_mode === 'universal' ? 'universal' : 'classic',
     link_tail_prev: Number(r.link_tail_prev) === 1 ? 1 : 0,
+    allow_multi_beat: Number(r.allow_multi_beat) === 1 ? 1 : 0,
     universal_segment_text: r.universal_segment_text ?? null,
     h3_prompt_override: r.h3_prompt_override ?? null,
     layout_description: r.layout_description ?? null,
@@ -277,7 +322,7 @@ function saveFramePrompt(db, log, storyboardId, frameType, prompt, description, 
 /** 在指定分镜前插入一个空白分镜：先把同 episode 中 number >= target 的全部 +1，再创建新分镜 */
 function insertBeforeStoryboard(db, log, targetId) {
   const target = db.prepare(
-    'SELECT id, episode_id, storyboard_number, segment_index, segment_title FROM storyboards WHERE id = ? AND deleted_at IS NULL'
+    'SELECT id, episode_id, storyboard_number, segment_index, segment_title, episode_scene_id, shot_group_index, shot_group_title FROM storyboards WHERE id = ? AND deleted_at IS NULL'
   ).get(Number(targetId));
   if (!target) return null;
 
@@ -287,9 +332,22 @@ function insertBeforeStoryboard(db, log, targetId) {
 
   const now = new Date().toISOString();
   const info = db.prepare(
-    `INSERT INTO storyboards (episode_id, storyboard_number, segment_index, segment_title, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'pending', ?, ?)`
-  ).run(target.episode_id, target.storyboard_number, target.segment_index ?? null, target.segment_title ?? null, now, now);
+    `INSERT INTO storyboards (episode_id, storyboard_number, segment_index, segment_title, episode_scene_id, shot_group_index, shot_group_title, link_tail_prev, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)`
+  ).run(
+    target.episode_id,
+    target.storyboard_number,
+    target.segment_index ?? null,
+    target.segment_title ?? null,
+    target.episode_scene_id ?? null,
+    target.shot_group_index ?? null,
+    target.shot_group_title ?? null,
+    now,
+    now
+  );
+  if (target.episode_scene_id != null) {
+    sceneDefaults.applySceneFirstLinkDefaultForRow(db, info.lastInsertRowid, now);
+  }
 
   log.info('Storyboard inserted before', { new_id: info.lastInsertRowid, before_id: targetId });
   return getStoryboardById(db, info.lastInsertRowid);

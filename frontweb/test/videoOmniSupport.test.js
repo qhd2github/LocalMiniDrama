@@ -117,11 +117,23 @@ test('@图片N 引用数量与参考图槽位不一致时应阻止生成', () =>
   assert.match(bad.error, /@图片3/)
   assert.match(bad.error, /只提交了 2 张参考图/)
   // 报错要列出实际槽位，用户才知道 @图片3 该是什么
-  const withLabels = checkUniversalRefCount('@图片3 铅笔', 2, ['衔接首帧「上一镜末帧」', '场景「院子」'])
+  const withLabels = checkUniversalRefCount('@图片3 铅笔', 2, ['上一镜画面「布局参考」', '场景「院子」'])
   assert.equal(withLabels.ok, false)
-  assert.match(withLabels.error, /@图片1=衔接首帧「上一镜末帧」/)
+  assert.match(withLabels.error, /@图片1=上一镜画面「布局参考」/)
   assert.match(withLabels.error, /@图片2=场景「院子」/)
-  assert.match(withLabels.error, /「尾帧衔接」打开/)
+  assert.match(withLabels.error, /打开「参考上一分镜画面」/)
   // 没有任何 @图片N 时不拦截
   assert.equal(checkUniversalRefCount('普通文案', 0).ok, true)
+  // 但全能格式的文案完全没有 @图片N 必须拦截（复制丢 chip 后不能静默提交）
+  const universalWithoutRefs = [
+    '画面风格和类型: 真人写实',
+    '生成一个由以下1个分镜组成的视频。',
+    '分镜1： 4秒: 她看向门口。无对白。',
+  ].join('\n')
+  const emptyWithSlots = checkUniversalRefCount(universalWithoutRefs, 2, ['场景「柴房」', '角色「柳氏」'])
+  assert.equal(emptyWithSlots.ok, false)
+  assert.match(emptyWithSlots.error, /没有引用任何 @图片N/)
+  assert.match(emptyWithSlots.error, /@图片1=场景「柴房」/)
+  // 经典视频提示词兜底（不是全能片段格式）不带 @图片N 是合法的
+  assert.equal(checkUniversalRefCount('场景：柴房。镜头标题：推门而入。', 2).ok, true)
 })
